@@ -53,6 +53,15 @@ fn verify(tree: Option<&Tree>, previous: &Path) -> Option<Outcome> {
 /// Runs what comes next and adds its results as they come, so that a run
 /// that cannot go on keeps the results of what ran before.
 fn decide(results: &mut Vec<Outcome>) -> Result<(), String> {
+    // One run at a time: a task that `nxf serve` started holds the lock.
+    let Some(_lock) = state::run_lock()? else {
+        results.push(outcome(
+            UPDATE,
+            Kind::Skipped,
+            vec!["another run is going on".to_string()],
+        ));
+        return Ok(());
+    };
     hold::forget_ended();
     if let Some(hold) = hold::active() {
         results.push(outcome(

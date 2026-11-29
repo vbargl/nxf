@@ -1,5 +1,7 @@
 # Boots a machine and checks that the members of the group nxf share and
-# replace the build records, and that a user outside it keeps their own.
+# replace the build records, and that a user outside it keeps their own. The
+# tasks run here, with the socket switched off: that is the way when a machine
+# has no socket, and the records are the same.
 { self, pkgs }:
 let
   system = pkgs.runCommand "nxf-test-system" { } "mkdir $out";
@@ -59,7 +61,7 @@ pkgs.testers.runNixOSTest {
     record = "/var/lib/nxf/systems/" + tree
 
     def build(user, state=None):
-        env = "NXF_FLAKE=/srv/machine NXF_SYSTEM=${system} NO_COLOR=1"
+        env = "NXF_SOCKET= NXF_FLAKE=/srv/machine NXF_SYSTEM=${system} NO_COLOR=1"
         if state:
             env += " NXF_STATE=" + state + " HOME=/var/cache/nxf"
         return machine.succeed("sudo -u " + user + " env " + env + " nxf build 2>&1")
@@ -70,7 +72,7 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed("readlink " + record).strip() == "${system}"
 
     # Root's ordinary umask does not prevent another member replacing its link.
-    machine.succeed("umask 022; NXF_FLAKE=/srv/machine NXF_SYSTEM=${system} nxf build")
+    machine.succeed("umask 022; NXF_SOCKET= NXF_FLAKE=/srv/machine NXF_SYSTEM=${system} nxf build")
     assert machine.succeed("stat -c '%U %G' " + record).strip() == "root nxf"
     build("alice")
     assert machine.succeed("stat -c '%U %G' " + record).strip() == "alice nxf"

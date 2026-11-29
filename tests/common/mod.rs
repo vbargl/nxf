@@ -25,7 +25,8 @@ const GIT_ENV: [(&str, &str); 6] = [
 /// The variables that src/ reads, apart from HOME and PATH, which the fixture
 /// sets, and USER and TMPDIR, which nxf gets from the caller. The caller's
 /// values of these are removed before the fixture's own are set.
-const INHERITED: [&str; 24] = [
+const INHERITED: [&str; 25] = [
+    "NXF_SOCKET",
     "NXF_BOOTED",
     "NXF_HOOKS_DIR",
     "NXF_HOOK_TIMEOUT",
@@ -267,6 +268,8 @@ ln -sfn "${{NXF_TEST_BUILD:-{root}/system}}" "${{@: -1}}"
         ),
         ("NXF_HOOKS_DIR", dir.join("no-hooks").display().to_string()),
         ("NO_COLOR", "1".to_string()),
+        // Empty: tasks run here, also on a machine that has the socket of the module.
+        ("NXF_SOCKET", String::new()),
         ("HOME", home.display().to_string()),
         ("XDG_CACHE_HOME", home.join(".cache").display().to_string()),
         (

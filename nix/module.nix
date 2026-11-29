@@ -14,6 +14,9 @@ let
   # The user has no home. Nix needs a place for the clones of Git inputs and
   # for what it remembers between runs; all of it can be deleted at any time.
   cache = "/var/cache/nxf";
+  # The socket of the tasks. Whoever is in the group may connect to it, and
+  # what is behind it runs as the user nxf.
+  socket = "/run/nxf/nxf.sock";
 
   strategy = lib.types.enum [
     "off"
@@ -26,9 +29,10 @@ let
     value = "store --file=${auto.git.credentialsFile}";
   };
 
+  # Only the user nxf has sudo, for the switch; the group only reaches the socket.
   sudoRules = [
     {
-      groups = [ group ];
+      users = [ group ];
       commands = [
         {
           command = "ALL";
@@ -90,6 +94,52 @@ let
       ]) gitConfig
     )
   );
+
+  # What every run as the user nxf has: the unit of the timer and the unit of
+  # each connection of the socket. A task is the same whoever asked for it
+  # because it runs here and takes nothing from the one who asked.
+  runPath = [
+    cfg.package
+    config.nix.package
+    pkgs.git
+    pkgs.openssh
+    # sudo, with which nh switches.
+    "/run/wrappers"
+  ];
+  runEnvironment = {
+    # Tools that want a home get the cache: Nix warns about a home
+    # that another user owns.
+    HOME = cache;
+    XDG_CACHE_HOME = cache;
+    NXF_FLAKE = cfg.flake;
+    # Build records every member's `nxf status` can read.
+    NXF_STATE = "/var/lib/nxf";
+    NXF_HOOK_TIMEOUT = toString auto.hooks.timeout;
+    # Unattended: never ask, never hang.
+    GIT_TERMINAL_PROMPT = "0";
+    GIT_SSH_COMMAND = "${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=30";
+  }
+  // lib.optionalAttrs (gitConfig != [ ]) (
+    gitConfigEnvironment // { GIT_CONFIG_COUNT = toString (lib.length gitConfig); }
+  )
+  // lib.optionalAttrs (auto.git.identity != null) {
+    GIT_AUTHOR_NAME = auto.git.identity.name;
+    GIT_AUTHOR_EMAIL = auto.git.identity.email;
+    GIT_COMMITTER_NAME = auto.git.identity.name;
+    GIT_COMMITTER_EMAIL = auto.git.identity.email;
+  }
+  // lib.optionalAttrs (auto.nixConfigFile != null) {
+    NIX_CONFIG = "!include ${auto.nixConfigFile}";
+  };
+  runService = {
+    User = group;
+    Group = group;
+    # What a run writes stays writable by the group.
+    UMask = "0002";
+    # systemd creates /var/cache/nxf for the user of the service.
+    CacheDirectory = "nxf";
+    CacheDirectoryMode = "0750";
+  };
 in
 {
   options.services.nxf = {
@@ -268,11 +318,11 @@ in
           };
           defaultText = lib.literalExpression ''{ name = "nxf"; email = ""; }'';
           description = ''
-            The identity of the lockfile commits of the automatic update. The
+            The identity of the lockfile commits of every task, by the timer
+            and by hand: tasks run as the user `nxf`, whoever starts them. The
             e-mail is empty by default: the commits stay on the machine and
             nobody writes to their author. With null, Git's own configuration
-            decides. The commits that members of the group make by hand carry
-            their own identity.
+            decides.
           '';
         };
 
@@ -314,12 +364,13 @@ in
       # state of the updater. The user nxf owns both, always.
       users.groups.${group} = { };
 
-      # The update runs as this user, not as root. It is the owner of the
-      # process and no person: it has no home, and what it needs to reach
-      # private inputs is given to the update by path. Only the switch is
+      # Every task runs as this user, not as root and not as the one who asked
+      # for it: by the timer, and by hand through the socket. It is the owner
+      # of the process and no person: it has no home, and what it needs to
+      # reach private inputs is given to it by path. Only the switch is
       # elevated, with sudo, and that needs no password: nh calls sudo for it,
-      # and an unattended run cannot answer. The group is trusted like root,
-      # because what it writes is what the switch activates.
+      # and an unattended run cannot answer. The group has no sudo: it reaches
+      # the user nxf only through the socket, which runs tasks and nothing else.
       users.users.${group} = {
         isSystemUser = true;
         inherit group;
@@ -331,9 +382,40 @@ in
       assertions = [
         {
           assertion = config.security.sudo.enable || config.security.sudo-rs.enable;
-          message = "services.nxf needs sudo: the group ${group} switches the system with it. Set security.sudo.enable or security.sudo-rs.enable to true.";
+          message = "services.nxf needs sudo: the user ${group} switches the system with it. Set security.sudo.enable or security.sudo-rs.enable to true.";
         }
       ];
+
+      # A task that a person starts is run by this unit, once for each
+      # connection, with the connection as its input and output. nxf finds the
+      # socket at this place, with no variable.
+      systemd.sockets.nxf = {
+        description = "Run nxf tasks as the user ${group}";
+        wantedBy = [ "sockets.target" ];
+        listenStreams = [ socket ];
+        socketConfig = {
+          Accept = true;
+          SocketMode = "0660";
+          SocketUser = "root";
+          SocketGroup = group;
+          MaxConnections = 8;
+        };
+      };
+      systemd.services."nxf@" = {
+        description = "Run an nxf task as the user ${group}";
+        # The switch a task performs must not stop or restart it.
+        restartIfChanged = false;
+        stopIfChanged = false;
+        unitConfig.X-StopOnRemoval = false;
+        path = runPath;
+        environment = runEnvironment;
+        serviceConfig = runService // {
+          StandardInput = "socket";
+          StandardOutput = "socket";
+          StandardError = "journal";
+          ExecStart = "${lib.getExe cfg.package} serve";
+        };
+      };
 
       # Git refuses a checkout another user owns, and the user nxf owns this
       # one: root and the other members of the group would be refused.
@@ -434,48 +516,10 @@ in
           "network-online.target"
           "nxf-permissions.service"
         ];
-        path = [
-          cfg.package
-          config.nix.package
-          pkgs.git
-          pkgs.openssh
-          # sudo, with which nh switches.
-          "/run/wrappers"
-        ];
-        environment = {
-          # Tools that want a home get the cache: Nix warns about a home
-          # that another user owns.
-          HOME = cache;
-          XDG_CACHE_HOME = cache;
-          NXF_FLAKE = cfg.flake;
-          # Build records every member's `nxf status` can read.
-          NXF_STATE = "/var/lib/nxf";
-          NXF_HOOK_TIMEOUT = toString auto.hooks.timeout;
-          # Unattended: never ask, never hang.
-          GIT_TERMINAL_PROMPT = "0";
-          GIT_SSH_COMMAND = "${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=30";
-        }
-        // lib.optionalAttrs (gitConfig != [ ]) (
-          gitConfigEnvironment // { GIT_CONFIG_COUNT = toString (lib.length gitConfig); }
-        )
-        // lib.optionalAttrs (auto.git.identity != null) {
-          GIT_AUTHOR_NAME = auto.git.identity.name;
-          GIT_AUTHOR_EMAIL = auto.git.identity.email;
-          GIT_COMMITTER_NAME = auto.git.identity.name;
-          GIT_COMMITTER_EMAIL = auto.git.identity.email;
-        }
-        // lib.optionalAttrs (auto.nixConfigFile != null) {
-          NIX_CONFIG = "!include ${auto.nixConfigFile}";
-        };
-        serviceConfig = {
+        path = runPath;
+        environment = runEnvironment;
+        serviceConfig = runService // {
           Type = "oneshot";
-          User = group;
-          Group = group;
-          # What the update writes stays writable by the group.
-          UMask = "0002";
-          # systemd creates /var/cache/nxf for the user of the service.
-          CacheDirectory = "nxf";
-          CacheDirectoryMode = "0750";
           ExecStart = "${lib.getExe cfg.package} auto-update";
           TimeoutStartSec = span auto.updateTimeout;
           Nice = 10;
