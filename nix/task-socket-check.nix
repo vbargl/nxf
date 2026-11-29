@@ -75,26 +75,29 @@ pkgs.testers.runNixOSTest {
         return machine.succeed("sudo -u " + user + " env " + env + " " + command + " 2>&1")
 
     # A member of the group: the build is the service's, and so is what it wrote.
-    task("alice")
+    assert "Built" in task("alice")
     assert machine.succeed("stat -c '%U %G' " + record).strip() == "nxf nxf"
     assert machine.succeed("readlink " + record).strip() == "${system}"
     machine.succeed("rm " + record)
 
     # With another home and another flake in the caller's environment the same
     # task is run: the flake is the service's, and nothing is written in that home.
-    task("alice", home="/home/alice/elsewhere", flake="/nonexistent")
+    assert "Built" in task("alice", home="/home/alice/elsewhere", flake="/nonexistent")
     assert machine.succeed("stat -c '%U %G' " + record).strip() == "nxf nxf"
     machine.fail("test -e /home/alice/elsewhere")
+    assert machine.succeed("readlink " + record).strip() == "${system}"
     machine.succeed("rm " + record)
 
     # With a terminal on the client: the same.
-    task("alice", terminal=True)
+    assert "Built" in task("alice", terminal=True)
     assert machine.succeed("stat -c '%U %G' " + record).strip() == "nxf nxf"
+    assert machine.succeed("readlink " + record).strip() == "${system}"
     machine.succeed("rm " + record)
 
     # Root too: the result does not depend on who is asking.
-    machine.succeed("NXF_FLAKE=/nonexistent nxf build")
+    assert "Built" in machine.succeed("NXF_FLAKE=/nonexistent nxf build")
     assert machine.succeed("stat -c '%U %G' " + record).strip() == "nxf nxf"
+    assert machine.succeed("readlink " + record).strip() == "${system}"
     machine.succeed("rm " + record)
 
     # The server said whose task it ran.
@@ -103,7 +106,8 @@ pkgs.testers.runNixOSTest {
 
     # A user outside the group has no access to the socket, and the task is not run here instead.
     result = machine.fail("sudo -u outsider nxf build 2>&1")
-    assert "cannot reach" in result, result
+    assert "cannot reach /run/nxf/nxf.sock" in result, result
+    assert "Only root and the members of the group nxf" in result, result
     machine.fail("test -e " + record)
 
     # Only tasks run through the socket: a command cannot be asked for.
@@ -111,7 +115,8 @@ pkgs.testers.runNixOSTest {
     machine.succeed("sudo -u alice nxf release")
 
     # The group has no sudo; the user nxf has it, for the switch.
-    machine.fail("sudo -u alice sudo --non-interactive true")
+    result = machine.fail("sudo -u alice env LC_ALL=C sudo --non-interactive true 2>&1")
+    assert "a password is required" in result, result
     machine.succeed("runuser -u nxf -- sudo --non-interactive true")
   '';
 }

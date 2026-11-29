@@ -180,6 +180,11 @@ impl Drop for Fixture {
 /// - `NXF_TEST_BUILD`: the system it links; a path that does not exist otherwise.
 /// - `NXF_TEST_NH_STDOUT`, `NXF_TEST_NH_STDERR`: what it prints first.
 /// - `NXF_TEST_NH_WAIT`: a file it then waits for, for 30 s at most.
+/// - `NXF_TEST_NH_ENV`: a file it writes its environment to.
+/// - `NXF_TEST_NH_PIDS`: a file with its pid and its child’s pid. The child writes `<path>.term` on SIGTERM.
+/// - `NXF_TEST_NH_STDIN`: a file it copies the standard input of the nxf that started it to, until its end.
+/// - `NXF_TEST_NH_TTY`: a path; to `<path>.start` it writes the size of its terminal, then reads
+///   five characters from the terminal, with no end of line needed, into `<path>.typed`, then the size again into `<path>.end`.
 /// - `NXF_TEST_NH_STATUS`: the status every call ends with.
 /// - `NXF_TEST_NH_FAIL_ACTION`: the action, such as `switch`, that ends with 3.
 pub fn fixture() -> Fixture {
@@ -224,6 +229,21 @@ pub fn fixture() -> Fixture {
 echo "$* @ $(git -C '{checkout}' rev-parse --short HEAD)" >> '{log}'
 [[ -z ${{NXF_TEST_NH_STDOUT:-}} ]] || printf '%s\n' "$NXF_TEST_NH_STDOUT"
 [[ -z ${{NXF_TEST_NH_STDERR:-}} ]] || printf '%s\n' "$NXF_TEST_NH_STDERR" >&2
+[[ -z ${{NXF_TEST_NH_ENV:-}} ]] || env > "$NXF_TEST_NH_ENV"
+if [[ -n ${{NXF_TEST_NH_PIDS:-}} ]]; then
+    (
+        trap 'echo TERM > "$NXF_TEST_NH_PIDS.term"; exit' TERM
+        echo "$$ $BASHPID" > "$NXF_TEST_NH_PIDS"
+        sleep 300
+    ) &
+fi
+[[ -z ${{NXF_TEST_NH_STDIN:-}} ]] || cat "/proc/$PPID/fd/0" > "$NXF_TEST_NH_STDIN"
+if [[ -n ${{NXF_TEST_NH_TTY:-}} ]]; then
+    stty size < /dev/tty > "$NXF_TEST_NH_TTY.start"
+    IFS= read -r -n 5 typed < /dev/tty
+    printf '%s' "$typed" > "$NXF_TEST_NH_TTY.typed"
+    stty size < /dev/tty > "$NXF_TEST_NH_TTY.end"
+fi
 if [[ -n ${{NXF_TEST_NH_WAIT:-}} ]]; then
     for _ in $(seq 3000); do [[ -e $NXF_TEST_NH_WAIT ]] && break; sleep 0.01; done
 fi

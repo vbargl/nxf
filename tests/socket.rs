@@ -6,10 +6,13 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::os::fd::OwnedFd;
+use std::io::Write;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{assert_contains, fake_systems, fixture, saved, Fixture, NXF};
@@ -22,7 +25,10 @@ use nxf::socket::{self, Decoder, Frame, Request};
 fn listen(fx: &Fixture) -> PathBuf {
     let path = fx.dir.join("nxf.sock");
     let listener = UnixListener::bind(&path).unwrap();
-    let env: BTreeMap<String, String> = fx.env.clone();
+    let mut env: BTreeMap<String, String> = fx.env.clone();
+    // On a machine the task would find the socket of the module by itself. Here
+    // it is named, so that a task that asked the server again would be seen.
+    env.insert("NXF_SOCKET".to_string(), path.display().to_string());
     std::thread::spawn(move || {
         for connection in listener.incoming().flatten() {
             let env = env.clone();
@@ -93,6 +99,152 @@ fn until(what: &str, condition: impl Fn() -> bool) {
     while !condition() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What a probe of the mock nh wrote, without the line end; empty while it has not.
+fn said(path: impl AsRef<Path>) -> String {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .trim_end()
+        .to_string()
+}
+
+/// Whether the process runs; one that ended and was not yet reaped does not.
+fn alive(pid: &str) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => !stat
+            .rsplit(')')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .starts_with('Z'),
+        Err(_) => false,
+    }
+}
+
+/// Waits for a child, for twenty seconds at most; a client that hangs is a failure, not a stuck test.
+fn finish(child: &mut Child) -> std::process::ExitStatus {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            panic!("the client did not end");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// nxf in a pseudo-terminal that the test types into and resizes, as a person
+/// does: the client is the leader of its session and the terminal is its own.
+struct Terminal {
+    master: OwnedFd,
+    client: Child,
+}
+
+impl Terminal {
+    fn start(fx: &Fixture, rows: u16, columns: u16, args: &[&str]) -> Terminal {
+        let (mut master, mut slave) = (0, 0);
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: columns,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: openpty fills the two descriptors; the size lives through the call.
+        let opened = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &size,
+            )
+        };
+        assert_eq!(opened, 0);
+        // SAFETY: the descriptors are new and nothing else owns them.
+        let (master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let mut command = fx.command(args);
+        command
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave));
+        // SAFETY: setsid and ioctl are async-signal-safe and touch only this process.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY, 0);
+                Ok(())
+            });
+        }
+        let client = command.spawn().unwrap();
+        Terminal { master, client }
+    }
+
+    fn type_in(&self, bytes: &[u8]) {
+        // SAFETY: write of a buffer of the size given.
+        let count =
+            unsafe { libc::write(self.master.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
+        assert_eq!(count, bytes.len() as isize);
+    }
+
+    /// The window is changed, and the kernel tells the client.
+    fn resize(&self, rows: u16, columns: u16) {
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: columns,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: TIOCSWINSZ reads a winsize that lives through the call.
+        unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+    }
+
+    /// Everything the client showed until it ended, and its status.
+    fn finish(mut self) -> (i32, String) {
+        let mut shown = Vec::new();
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut watched = libc::pollfd {
+                fd: self.master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll reads and writes the one pollfd it is given.
+            unsafe { libc::poll(&mut watched, 1, 100) };
+            if watched.revents != 0 {
+                let mut chunk = [0u8; 4096];
+                // SAFETY: read into a buffer of the size given.
+                let count = unsafe {
+                    libc::read(
+                        self.master.as_raw_fd(),
+                        chunk.as_mut_ptr().cast(),
+                        chunk.len(),
+                    )
+                };
+                if count <= 0 {
+                    break;
+                }
+                shown.extend_from_slice(&chunk[..count as usize]);
+            }
+            assert!(Instant::now() < end, "the client did not end");
+        }
+        let status = finish(&mut self.client);
+        (
+            status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&shown).into_owned(),
+        )
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.client.kill();
+        let _ = self.client.wait();
     }
 }
 
@@ -185,6 +337,7 @@ fn independent_of_the_caller() {
     assert!(fx.systems().join(fx.tree()).exists());
     assert!(!fx.dir.join("caller-state").exists());
     assert!(!own.exists());
+    assert!(!fx.dir.join("caller-home").exists());
 }
 
 /// The status of a failed task, and what it said on standard error, come back.
@@ -230,6 +383,7 @@ fn dry_run_is_local() {
     let ran = fx.run(&["--dry-run", "build"]);
     ran.ok();
     assert_contains(&ran.stdout, "build");
+    assert!(fx.nh_calls().is_empty());
 }
 
 /// A socket that nobody listens on is said, with what to do; the task is not run here instead.
@@ -250,9 +404,18 @@ fn no_server() {
 fn only_tasks() {
     let (fx, socket) = machine();
     for (args, why) in [
-        (&["hold", "--reason", "x"][..], "hold is a command"),
-        (&["install", "/tmp/x"][..], "install is a command"),
-        (&["serve"][..], "serve is a command"),
+        (
+            &["hold", "--reason", "x"][..],
+            "hold is a command, and only tasks run here",
+        ),
+        (
+            &["install", "/tmp/x"][..],
+            "install is a command, and only tasks run here",
+        ),
+        (
+            &["serve"][..],
+            "serve is a command, and only tasks run here",
+        ),
         (&[][..], "No task is given"),
     ] {
         let frames = ask(&socket, &request(args));
@@ -271,7 +434,7 @@ fn only_tasks() {
     let mut decoder = Decoder::default();
     decoder.feed(&mut stream).unwrap();
     match decoder.frame().unwrap() {
-        Some(Frame::Refused(said)) => assert_contains(&said, "protocol"),
+        Some(Frame::Refused(said)) => assert_contains(&said, "talks protocol"),
         other => panic!("{other:?}"),
     }
     assert!(fx.nh_calls().is_empty());
@@ -306,6 +469,7 @@ fn one_run_at_a_time() {
     // The automatic update does not wait for a task: it reports that it did not run.
     fx.run(&["auto-update"]).ok();
     let result = &saved(&fx)["results"][0];
+    assert_eq!(result["task"], "update");
     assert_eq!(result["outcome"], "skipped");
     assert_eq!(result["details"][0], "another run is going on");
     std::fs::write(&release, "").unwrap();
@@ -314,25 +478,200 @@ fn one_run_at_a_time() {
     fx.run(&["build"]).ok();
 }
 
-/// A client that leaves stops the task, and the next run is not refused.
+/// A client that leaves stops the task and everything it started, and the
+/// next run is not refused.
 #[test]
 fn client_leaves() {
     let release = common::temp_dir("release").join("go");
-    let (fx, socket) = machine_with(&[("NXF_TEST_NH_WAIT", &release)]);
+    let pids = common::temp_dir("pids").join("pids");
+    let (fx, socket) = machine_with(&[("NXF_TEST_NH_WAIT", &release), ("NXF_TEST_NH_PIDS", &pids)]);
     let mut client = fx
         .command(&["build"])
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    until("the build", || !fx.nh_calls().is_empty());
+    until("the build", || !said(&pids).is_empty());
+    let started = said(&pids);
+    let (task, sleeper) = started.split_once(' ').unwrap();
+    assert!(alive(task) && alive(sleeper));
     client.kill().unwrap();
     client.wait().unwrap();
-    // Not released: the task had to be stopped, or the lock would stay. A
-    // task that only prints what it would do is served when the lock is free.
+    // Not released: the task and what it started had to be stopped, the
+    // process group of the task as a whole.
+    until("the task to stop", || !alive(task) && !alive(sleeper));
+    assert_eq!(said(pids.with_extension("term")), "TERM");
+    // A task that only prints what it would do is served when the lock is free.
     until("the lock", || {
         matches!(
             ask(&socket, &request(&["--dry-run", "build"])).last(),
             Some(Frame::Exit(0))
         )
     });
+}
+
+/// The task has the environment of the server and takes from the client only
+/// what changes the look of the output; it does not ask the server again.
+#[test]
+fn takes_only_the_look() {
+    let dump = common::temp_dir("env").join("env");
+    let (fx, socket) = machine_with(&[
+        ("NXF_TEST_NH_ENV", &dump),
+        ("CLICOLOR", Path::new("of-the-server")),
+        ("CLICOLOR_FORCE", Path::new("of-the-server")),
+        ("HOME", Path::new("/server-home")),
+    ]);
+    let mut asked = request(&["build"]);
+    asked.env = [
+        ("TERM", "of-the-client"),
+        ("NO_COLOR", "1"),
+        ("NXF_FLAKE", "/nonexistent-client"),
+        ("HOME", "/nonexistent-client"),
+        ("NXF_STATE", "/nonexistent-client"),
+        ("GIT_AUTHOR_NAME", "nonexistent-client"),
+    ]
+    .iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+    assert_eq!(ask(&socket, &asked).last(), Some(&Frame::Exit(0)));
+    assert_eq!(fx.nh_actions(), ["build"]);
+    let seen: Vec<String> = said(&dump).lines().map(str::to_string).collect();
+    let has = |line: &str| seen.iter().any(|seen| seen == line);
+    // What changes the look is the client's, and the server's own is gone.
+    assert!(has("TERM=of-the-client"), "{seen:?}");
+    assert!(has("NO_COLOR=1"), "{seen:?}");
+    assert!(
+        !seen.iter().any(|line| line.starts_with("CLICOLOR")),
+        "{seen:?}"
+    );
+    // Everything else is the server's.
+    assert!(has("HOME=/server-home"), "{seen:?}");
+    assert!(
+        has(&format!("NXF_FLAKE={}", fx.checkout.display())),
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|line| line.contains("nonexistent-client")),
+        "{seen:?}"
+    );
+    // The task runs here: an environment that names the socket is not obeyed.
+    assert!(has("NXF_SOCKET="), "{seen:?}");
+}
+
+/// A terminal on the client is a terminal of the task, with the size of the
+/// client's, and it follows the window; what is typed reaches the task.
+#[test]
+fn keys_and_size_follow_the_client() {
+    let probe = common::temp_dir("tty").join("nh");
+    let (fx, _) = machine_with(&[("NXF_TEST_NH_TTY", &probe)]);
+    let file = |what: &str| PathBuf::from(format!("{}.{what}", probe.display()));
+    let terminal = Terminal::start(&fx, 24, 80, &["build"]);
+    // The task has a terminal of its own, with the size the client's had.
+    until("the size at the start", || !said(file("start")).is_empty());
+    assert_eq!(said(file("start")), "24 80");
+    // The window changes, and then keys are typed: each is the task's as soon as it is typed.
+    terminal.resize(50, 132);
+    std::thread::sleep(Duration::from_millis(500));
+    terminal.type_in(b"hello");
+    until("the keys", || !said(file("typed")).is_empty());
+    assert_eq!(said(file("typed")), "hello");
+    let (code, shown) = terminal.finish();
+    assert_eq!(code, 0, "{shown}");
+    assert_contains(&shown, "Built");
+    assert_eq!(said(file("end")), "50 132");
+}
+
+/// What a script pipes in reaches the task, and the end of it is the end of
+/// the task's input.
+#[test]
+fn piped_input_reaches_the_task() {
+    let copy = common::temp_dir("stdin").join("stdin");
+    let (fx, _) = machine_with(&[("NXF_TEST_NH_STDIN", &copy)]);
+    let mut client = fx
+        .command(&["build"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The task is running and waits for its input, which ends with the pipe.
+    until("the task", || !fx.nh_calls().is_empty());
+    client.stdin.take().unwrap().write_all(b"abc\n").unwrap();
+    assert!(finish(&mut client).success());
+    assert_eq!(said(&copy), "abc");
+}
+
+/// What the client says right after its request is not lost: a script that
+/// pipes its input in has said all of it by the time the server reads.
+#[test]
+fn input_sent_with_the_request() {
+    let copy = common::temp_dir("early").join("stdin");
+    let (fx, socket) = machine_with(&[("NXF_TEST_NH_STDIN", &copy)]);
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut wire = Frame::Hello(request(&["build"]).to_json()).encode();
+    wire.extend(Frame::Input(b"abc\n".to_vec()).encode());
+    wire.extend(Frame::InputEnd.encode());
+    std::io::Write::write_all(&mut stream, &wire).unwrap();
+    let mut decoder = Decoder::default();
+    let exit = 'read: loop {
+        while let Some(frame) = decoder.frame().unwrap() {
+            if matches!(frame, Frame::Exit(_) | Frame::Refused(_)) {
+                break 'read frame;
+            }
+        }
+        assert!(
+            !decoder.feed(&mut stream).unwrap(),
+            "server closed before exit"
+        );
+    };
+    assert_eq!(exit, Frame::Exit(0));
+    assert_eq!(said(&copy), "abc");
+    assert_eq!(fx.nh_actions(), ["build"]);
+}
+
+/// A task that fails in a terminal says so as it does without one: its
+/// status, and the cause on the terminal.
+#[test]
+fn failure_in_a_terminal() {
+    let (fx, _) = machine_with(&[("NXF_TEST_NH_FAIL_ACTION", Path::new("build"))]);
+    let ran = fx.terminal(100, &["build"]);
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    assert_contains(&ran.stdout, "nh exited with status 3");
+}
+
+/// `nxf serve` run without a connection asks for no task and runs none.
+#[test]
+fn serve_needs_a_connection() {
+    let fx = fixture();
+    let ran = fx.run(&["serve"]);
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    assert_contains(&ran.stderr, "cannot read the request");
+    assert!(fx.nh_calls().is_empty());
+}
+
+/// A socket that the user may not use is said as that, and the task is not run here instead.
+#[test]
+fn socket_of_another_group() {
+    // The mode of a socket does not bind root.
+    // SAFETY: geteuid has no arguments.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (fx, socket) = machine();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0)).unwrap();
+    let ran = fx.run(&["build"]);
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    assert_contains(&ran.stderr, "cannot reach");
+    assert_contains(&ran.stderr, "Only root and the members of the group nxf");
+    assert!(fx.nh_calls().is_empty());
+}
+
+/// The empty socket override reaches the real CLI and runs the task locally.
+#[test]
+fn empty_socket_is_local() {
+    let mut fx = fixture();
+    fx.set("NXF_SOCKET", Path::new(""));
+    fx.run(&["build"]).ok();
+    assert_eq!(fx.nh_actions(), ["build"]);
 }
