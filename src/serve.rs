@@ -246,7 +246,11 @@ fn terminate(task: &mut Task) {
     unsafe { libc::kill(group, libc::SIGTERM) };
     let until = Instant::now() + GRACE;
     while Instant::now() < until {
-        if matches!(task.child.try_wait(), Ok(Some(_))) {
+        // The leader is reaped, and the group is gone when nobody of it is left:
+        // a descendant that ignores the signal is waited for, then killed.
+        let _ = task.child.try_wait();
+        // SAFETY: signal 0 only asks whether the group has a process.
+        if unsafe { libc::kill(group, 0) } != 0 {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -269,6 +273,10 @@ fn status(task: &mut Task) -> Option<i32> {
 /// its status. The task is stopped when the client leaves.
 fn relay(socket: &mut UnixStream, decoder: &mut Decoder, task: &mut Task) -> Result<i32, String> {
     let mut left = false;
+    // What came with the request, as input or its end, is not waited for.
+    while let Some(frame) = decoder.frame()? {
+        handle(task, frame);
+    }
     let code = loop {
         let mut watched = vec![libc::pollfd {
             fd: socket.as_raw_fd(),

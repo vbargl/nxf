@@ -182,6 +182,7 @@ impl Drop for Fixture {
 /// - `NXF_TEST_NH_WAIT`: a file it then waits for, for 30 s at most.
 /// - `NXF_TEST_NH_ENV`: a file it writes its environment to.
 /// - `NXF_TEST_NH_PIDS`: a file with its pid and its child’s pid. The child writes `<path>.term` on SIGTERM.
+/// - `NXF_TEST_NH_STUBBORN`: with it, that child ignores SIGTERM and has to be killed.
 /// - `NXF_TEST_NH_STDIN`: a file it copies the standard input of the nxf that started it to, until its end.
 /// - `NXF_TEST_NH_TTY`: a path; to `<path>.start` it writes the size of its terminal, then reads
 ///   five characters from the terminal, with no end of line needed, into `<path>.typed`, then the size again into `<path>.end`.
@@ -232,9 +233,10 @@ echo "$* @ $(git -C '{checkout}' rev-parse --short HEAD)" >> '{log}'
 [[ -z ${{NXF_TEST_NH_ENV:-}} ]] || env > "$NXF_TEST_NH_ENV"
 if [[ -n ${{NXF_TEST_NH_PIDS:-}} ]]; then
     (
-        trap 'echo TERM > "$NXF_TEST_NH_PIDS.term"; exit' TERM
+        if [[ -n ${{NXF_TEST_NH_STUBBORN:-}} ]]; then trap '' TERM; else trap 'echo TERM > "$NXF_TEST_NH_PIDS.term"; exit' TERM; fi
         echo "$$ $BASHPID" > "$NXF_TEST_NH_PIDS"
-        sleep 300
+        sleep 300 &
+        wait
     ) &
 fi
 [[ -z ${{NXF_TEST_NH_STDIN:-}} ]] || cat "/proc/$PPID/fd/0" > "$NXF_TEST_NH_STDIN"

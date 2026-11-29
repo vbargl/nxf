@@ -509,6 +509,38 @@ fn client_leaves() {
     });
 }
 
+/// What the task started and does not stop at the first signal is killed too,
+/// after the grace the server gives it.
+#[test]
+fn stubborn_descendant_is_killed() {
+    let release = common::temp_dir("release").join("go");
+    let pids = common::temp_dir("pids").join("pids");
+    let (fx, _) = machine_with(&[
+        ("NXF_TEST_NH_WAIT", &release),
+        ("NXF_TEST_NH_PIDS", &pids),
+        ("NXF_TEST_NH_STUBBORN", Path::new("1")),
+    ]);
+    let mut client = fx
+        .command(&["build"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the build", || !said(&pids).is_empty());
+    let started = said(&pids);
+    let (task, sleeper) = started.split_once(' ').unwrap();
+    client.kill().unwrap();
+    client.wait().unwrap();
+    // The task ends at the signal; the sleeper does not, until it is killed.
+    until("the task to stop", || !alive(task));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(alive(sleeper), "the sleeper ignores SIGTERM");
+    let end = Instant::now() + Duration::from_secs(20);
+    while alive(sleeper) {
+        assert!(Instant::now() < end, "the sleeper was not killed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// The task has the environment of the server and takes from the client only
 /// what changes the look of the output; it does not ask the server again.
 #[test]
