@@ -1,14 +1,69 @@
 //! What the client of a person and `nxf serve` of the user `nxf` say to each
 //! other over the socket: frames of one type byte, a length and the payload.
 
+use std::collections::VecDeque;
+use std::os::fd::RawFd;
+
+use crate::env;
+
 use std::io::{self, Read, Write};
 
 /// The version of this talk. A server and a client that differ in it refuse each other.
-pub const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 1;
 /// The most a frame may carry. A frame beyond it is a broken peer.
 const LIMIT: usize = 1 << 20;
 /// How many bytes one read of a program's output or of the keyboard takes.
 pub const CHUNK: usize = 8192;
+
+/// The variables of the client that only change the look of the output.
+pub(crate) const FORWARDED: [&str; 4] =
+    [env::TERM, env::NO_COLOR, env::CLICOLOR, env::CLICOLOR_FORCE];
+
+pub(crate) fn watched(fd: RawFd, events: i16) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    }
+}
+
+pub(crate) fn poll(fds: &mut [libc::pollfd], timeout: i32) -> Result<(), String> {
+    // SAFETY: poll can read and write the whole slice for the duration of the call.
+    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } >= 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if err.kind() == io::ErrorKind::Interrupted {
+        for fd in fds {
+            fd.revents = 0;
+        }
+        return Ok(());
+    }
+    Err(format!("cannot poll the relay: {err}"))
+}
+
+/// Writes one slice of the queue and keeps any unwritten bytes.
+pub(crate) fn write_pending(
+    queue: &mut VecDeque<u8>,
+    write: impl FnOnce(&[u8]) -> io::Result<usize>,
+) -> io::Result<usize> {
+    match write(queue.as_slices().0) {
+        Ok(0) => Err(io::ErrorKind::WriteZero.into()),
+        Ok(count) => {
+            queue.drain(..count);
+            Ok(count)
+        }
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            Ok(0)
+        }
+        Err(err) => Err(err),
+    }
+}
 
 /// One thing that is said.
 #[derive(Debug, PartialEq, Eq)]
@@ -118,6 +173,14 @@ impl Decoder {
         }
     }
 
+    /// Reads a ready non-blocking descriptor, which can lose readiness.
+    pub(crate) fn feed_ready(&mut self, from: &mut impl Read) -> io::Result<bool> {
+        match self.feed(from) {
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            result => result,
+        }
+    }
+
     /// The next whole frame, when there is one.
     pub fn frame(&mut self) -> Result<Option<Frame>, String> {
         let Some(header) = self.held.get(..5) else {
@@ -168,16 +231,30 @@ impl Request {
         let protocol = value["protocol"].as_u64().unwrap_or(0);
         if protocol != u64::from(PROTOCOL) {
             return Err(format!(
-                "This nxf talks protocol {PROTOCOL} and the server talks {protocol}\nSwitch the machine to the same version of nxf."
+                "This nxf talks protocol {protocol} and the server talks {PROTOCOL}\nSwitch the machine to the same version of nxf."
             ));
         }
         let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
         let size = |name: &str| value[name].as_u64().unwrap_or(0).min(u64::from(u16::MAX)) as u16;
+        let args = value["args"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if args.len() > 64 {
+            return Err("The request may have at most 64 arguments".to_string());
+        }
+        let args = args
+            .iter()
+            .map(|arg| {
+                let arg = arg.as_str().ok_or("Every argument must be a string")?;
+                if arg.len() > 4096 {
+                    return Err("An argument may have at most 4096 bytes");
+                }
+                Ok(arg.to_string())
+            })
+            .collect::<Result<_, _>>()?;
         Ok(Request {
-            args: value["args"]
-                .as_array()
-                .map(|args| args.iter().filter_map(text).collect())
-                .unwrap_or_default(),
+            args,
             terminal: value["terminal"].as_bool().unwrap_or(false),
             rows: size("rows"),
             columns: size("columns"),

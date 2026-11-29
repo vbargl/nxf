@@ -40,13 +40,20 @@ Boundaries:
   after a switch.
 - `NXF_SOCKET` names another socket; empty, it runs tasks where they are
   typed. A machine without the module has no socket and runs them there.
-- The group still writes the checkout of the flake, and what is written there
-  is what the next switch activates. Removing the sudo of the group does not
-  remove its trust in the configuration.
-- The server does not check who connects beyond the mode of the socket. It
-  logs the user id of the client with each task.
-- When the client leaves, the task gets `SIGTERM` for its whole group, and
-  `SIGKILL` after ten seconds.
+- The group still writes the flake checkout and shared state. Its changes
+  to the checkout can affect the next switch. See [issue #16](https://github.com/vbargl/nxf/issues/16).
+- Socket permissions control who can connect. The server logs the client's
+  kernel user ID and escaped arguments on one line.
+- The server closes a connection that has yet to send a complete request
+  after ten seconds. A request can carry at most 64 arguments, with at
+  most 4096 bytes per argument.
+- The relay uses bounded buffers. When a client stops reading and the
+  output buffer fills, the server pauses reading from the task. After
+  60 seconds without write progress, the server stops the task and closes
+  the connection. A task that stops reading stdin cannot block the relay.
+- A disconnect or relay error sends `SIGTERM` to the whole task group,
+  followed by `SIGKILL` if the group is still present ten seconds later.
+  The server reaps the task before releasing the run lock.
 
 ## Acceptance scenarios
 
@@ -66,24 +73,43 @@ Boundaries:
 | S12: Which socket | `NXF_SOCKET` set, empty, or not set | The client looks for the socket | The one named; none; the socket of the module when it exists |
 | S13: On a machine | The module, a member of the group, root and a user outside it | Each runs `nxf build` | The member and root get the same result, and what it wrote belongs to `nxf`; the user outside the group is refused; with another `HOME` and `NXF_FLAKE` the result is the same; with a terminal too |
 | S14: No sudo for the group | The module | A member of the group runs `sudo` | A password is asked; the user `nxf` has none asked |
+| S15: Stalled handshake | A connection with an incomplete request | Ten seconds pass | The server closes the connection |
+| S16: Request limits | A request with too many arguments or an oversized argument | The server parses the request | It refuses the request and names the limit |
+| S17: Invalid frame | A task that runs | The client sends an invalid frame | The task stops and the lock is released |
+| S18: Blocked input | A task that leaves stdin unread | The client floods stdin | Output and exit reach the client |
+| S19: Stalled output | A task printing more than the relay can buffer | The client stops reading | The task pauses and loses the lock after 60 seconds without progress |
+| S20: FIFO in place of the lock | A FIFO at the run lock path | The client requests a task | The server promptly refuses the request |
 
 ## Existing verification
 
+Rust tests in this table live in `tests/socket.rs`.
+
 | ID | Covered by | Not covered |
 | --- | --- | --- |
-| S1 | `tests/socket.rs::task_through_the_socket` | |
-| S2 | `tests/socket.rs::independent_of_the_caller` | |
-| S3 | `tests/socket.rs::failure_comes_back` | |
-| S4 | `tests/socket.rs::json_through_the_socket` | |
-| S5 | `tests/socket.rs::dry_run_is_local` | |
-| S6 | `tests/socket.rs::no_server` | The hint for a refused connection: the VM test checks `cannot reach` |
-| S7 | `tests/socket.rs::only_tasks` | |
-| S8 | `tests/socket.rs::request_protocol`, `tests/socket.rs::only_tasks` | |
-| S9 | `tests/socket.rs::terminal_through_the_socket` | That keys reach the task and that the size follows the client's |
-| S10 | `tests/socket.rs::one_run_at_a_time` | |
-| S11 | `tests/socket.rs::client_leaves` | That the task is killed after ten seconds |
-| S12 | `tests/socket.rs::which_socket` | |
+| S1 | `task` | |
+| S2 | `independent_of_the_caller` | |
+| S3 | `failure_comes_back` | |
+| S4 | `json` | |
+| S5 | `dry_run_is_local` | |
+| S6 | `no_server`, `other_group`, and the flake check `task-socket` | |
+| S7 | `only_tasks` | |
+| S8 | `request_protocol`, `only_tasks` | |
+| S9 | `terminal`, `keys_and_size_follow_the_client`, `failure_in_a_terminal` | |
+| S10 | `one_run_at_a_time` | |
+| S11 | `client_leaves`, `stubborn_descendant_is_killed` | |
+| S12 | `selection`, `empty_override_is_local` | |
 | S13 | `nix/task-socket-check.nix`, the flake check `task-socket` | |
 | S14 | `nix/task-socket-check.nix`; `nix/module-check.nix` for the rules of sudo and sudo-rs | |
+| S15 | `incomplete_request_expires` | |
+| S16 | `request_limits` | |
+| S17 | `invalid_frame_stops_the_task` | |
+| S18 | `input_flood_keeps_output_flowing`, `oversized_input_keeps_output_flowing` | |
+| S19 | `stalled_output_releases_the_lock` | |
+| S20 | `fifo_lock_is_refused` | |
 
-The frames and the request have their own test, `tests/socket.rs::frames`.
+`frames` checks the wire format. `takes_only_the_look` checks the environment
+allowlist. `audit_escapes_arguments` checks the journal entry.
+`symlink_lock_is_refused` checks that the run lock cannot follow a symlink.
+`piped_input_reaches_the_task`, `input_sent_with_the_request` and
+`short_writes_keep_input` check input delivery and EOF ordering.
+`serve_needs_a_connection` checks starting the server without a socket.

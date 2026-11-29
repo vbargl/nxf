@@ -4,22 +4,24 @@
 //! relays what the task prints, with a terminal when the client has one, so
 //! that a task is the same whoever asked for it.
 
-use std::io::Write;
+use std::collections::VecDeque;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::socket::{self, Decoder, Frame, Request, CHUNK};
-use crate::{cli, env, state};
+use crate::socket::{self, Decoder, Frame, Request, CHUNK, FORWARDED};
+use crate::{env, state};
 
-/// The variables of the client that a task may see: they only change the look of the output.
-pub const FORWARDED: [&str; 4] = [env::TERM, env::NO_COLOR, env::CLICOLOR, env::CLICOLOR_FORCE];
 /// How often a task that has ended is looked for, in milliseconds.
 const TICK: i32 = 100;
 /// How long a task has to end after the client left, before it is killed.
 const GRACE: Duration = Duration::from_secs(10);
+const HANDSHAKE: Duration = Duration::from_secs(10);
+const OUTPUT_STALL: Duration = Duration::from_secs(60);
+const OUTPUT_CAPACITY: usize = 16 * CHUNK;
 
 /// What the task is connected to, as raw descriptors the poll loop reads.
 struct Task {
@@ -37,17 +39,23 @@ fn os_error(what: &str) -> String {
     format!("{what}: {}", std::io::Error::last_os_error())
 }
 
-fn nonblocking(fd: &OwnedFd) {
+fn nonblocking(fd: &OwnedFd) -> Result<(), String> {
     // SAFETY: fcntl on a descriptor that is open; the flags are those it has.
     unsafe {
         let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-        libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+        if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(os_error("cannot make a task descriptor non-blocking"));
+        }
     }
+    Ok(())
 }
 
-fn close_on_exec(fd: &OwnedFd) {
+fn close_on_exec(fd: &OwnedFd) -> Result<(), String> {
     // SAFETY: fcntl on a descriptor that is open.
-    unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(os_error("cannot close a terminal descriptor on exec"));
+    }
+    Ok(())
 }
 
 fn resize(fd: RawFd, rows: u16, columns: u16) {
@@ -63,7 +71,7 @@ fn resize(fd: RawFd, rows: u16, columns: u16) {
 }
 
 /// The user id of the one who connected, as the kernel says it.
-fn peer(socket: &UnixStream) -> Option<u32> {
+fn peer(socket: &UnixStream) -> Result<u32, String> {
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
     let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: SO_PEERCRED fills a ucred of the size given.
@@ -76,16 +84,19 @@ fn peer(socket: &UnixStream) -> Option<u32> {
             &mut size,
         )
     };
-    (result == 0).then_some(credentials.uid)
+    if result != 0 {
+        return Err(os_error("cannot identify the client"));
+    }
+    Ok(credentials.uid)
 }
 
 /// Whether the client may ask for this: tasks only. A command, such as `hold`
 /// or `install`, is not run for whoever can reach the socket.
-fn allowed(args: &[String]) -> Result<(), String> {
+fn allowed(args: &[String], commands: &[String]) -> Result<(), String> {
     let Some(first) = args.first() else {
         return Err("No task is given".to_string());
     };
-    if cli::commands().contains(first) {
+    if commands.contains(first) {
         return Err(format!("{first} is a command, and only tasks run here"));
     }
     Ok(())
@@ -110,14 +121,13 @@ fn start(request: &Request) -> Result<Task, String> {
     // SAFETY: setsid and ioctl are async-signal-safe and touch only this process.
     unsafe {
         command.pre_exec(move || {
-            libc::setsid();
-            if terminal {
-                libc::ioctl(0, libc::TIOCSCTTY, 0);
+            if libc::setsid() < 0 || (terminal && libc::ioctl(0, libc::TIOCSCTTY, 0) < 0) {
+                return Err(io::Error::last_os_error());
             }
             Ok(())
         });
     }
-    if terminal {
+    let (input, output, error) = if terminal {
         let (mut master, mut slave) = (0, 0);
         let size = libc::winsize {
             ws_row: request.rows,
@@ -141,7 +151,9 @@ fn start(request: &Request) -> Result<Task, String> {
         // SAFETY: the descriptors are new and nothing else owns them.
         let (master, slave) =
             unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-        close_on_exec(&master);
+        close_on_exec(&master)?;
+        close_on_exec(&slave)?;
+        nonblocking(&master)?;
         let clone = |fd: &OwnedFd| {
             fd.try_clone()
                 .map_err(|err| format!("cannot use the terminal: {err}"))
@@ -150,178 +162,224 @@ fn start(request: &Request) -> Result<Task, String> {
             .stdin(Stdio::from(clone(&slave)?))
             .stdout(Stdio::from(clone(&slave)?))
             .stderr(Stdio::from(slave));
-        let child = command
-            .spawn()
-            .map_err(|err| format!("cannot run nxf: {err}"))?;
-        nonblocking(&master);
-        let input = master
-            .try_clone()
-            .map_err(|err| format!("cannot use the terminal: {err}"))?;
-        return Ok(Task {
-            child,
-            input: Some(input),
-            output: Some(master),
-            error: None,
-            terminal,
-        });
-    }
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command
+        (clone(&master)?, master, None)
+    } else {
+        let pipe = || io::pipe().map_err(|err| format!("cannot open a task pipe: {err}"));
+        let (stdin, input) = pipe()?;
+        let (output, stdout) = pipe()?;
+        let (error, stderr) = pipe()?;
+        let (input, output, error) = (input.into(), output.into(), error.into());
+        for fd in [&input, &output, &error] {
+            nonblocking(fd)?;
+        }
+        command.stdin(stdin).stdout(stdout).stderr(stderr);
+        (input, output, Some(error))
+    };
+    let child = command
         .spawn()
-        .map_err(|err| format!("cannot run nxf: {err}"))?;
-    let take = |fd: Option<OwnedFd>| fd.inspect(nonblocking);
-    let input = child.stdin.take().map(OwnedFd::from);
-    let output = take(child.stdout.take().map(OwnedFd::from));
-    let error = take(child.stderr.take().map(OwnedFd::from));
+        .map_err(|err| format!("cannot run nxf in its own session: {err}"))?;
     Ok(Task {
         child,
-        input,
-        output,
+        input: Some(input),
+        output: Some(output),
         error,
         terminal,
     })
 }
 
-/// Sends what a descriptor has to the client. The descriptor is closed when it has no more.
-/// Returns false when the client cannot be written to.
-fn pump(fd: &mut Option<OwnedFd>, to: &mut UnixStream, wrap: fn(Vec<u8>) -> Frame) -> bool {
-    let Some(from) = fd.as_ref().map(AsRawFd::as_raw_fd) else {
-        return true;
-    };
+fn pump(
+    fd: &mut Option<OwnedFd>,
+    queue: &mut VecDeque<u8>,
+    wrap: fn(Vec<u8>) -> Frame,
+    terminal: bool,
+) -> Result<(), String> {
     let mut chunk = [0u8; CHUNK];
-    loop {
-        // SAFETY: read into a buffer of the size given.
-        let count = unsafe { libc::read(from, chunk.as_mut_ptr().cast(), chunk.len()) };
-        if count > 0 {
-            if socket::send(to, &wrap(chunk[..count as usize].to_vec())).is_err() {
-                return false;
-            }
-            continue;
-        }
-        let blocked = std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
-        let interrupted = std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
-        if count < 0 && (blocked || interrupted) {
-            return true;
-        }
-        // The end, or on a terminal EIO: nothing holds the other side any more.
+    // SAFETY: read into a live buffer of the size given.
+    let count = unsafe { libc::read(raw(fd), chunk.as_mut_ptr().cast(), chunk.len()) };
+    if count > 0 {
+        queue.extend(wrap(chunk[..count as usize].to_vec()).encode());
+    } else if count == 0 {
         *fd = None;
-        return true;
-    }
-}
-
-fn type_in(task: &mut Task, bytes: &[u8]) {
-    if let Some(input) = &task.input {
-        // SAFETY: write of a buffer of the size given. What does not fit is dropped.
-        unsafe { libc::write(input.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
-    }
-}
-
-fn handle(task: &mut Task, frame: Frame) {
-    match frame {
-        Frame::Input(bytes) => type_in(task, &bytes),
-        Frame::InputEnd => {
-            if task.terminal {
-                // The end of file of a terminal is a character.
-                type_in(task, &[4]);
-            } else {
-                task.input = None;
-            }
+    } else {
+        let err = io::Error::last_os_error();
+        if terminal && err.raw_os_error() == Some(libc::EIO) {
+            *fd = None;
+        } else if !matches!(
+            err.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        ) {
+            return Err(format!("cannot read task output: {err}"));
         }
-        Frame::Resize(rows, columns) => {
-            if let (true, Some(master)) = (task.terminal, &task.output) {
-                resize(master.as_raw_fd(), rows, columns);
-            }
-        }
-        // The client says nothing else.
-        _ => {}
     }
+    Ok(())
 }
 
-fn terminate(task: &mut Task) {
+fn raw(fd: &Option<OwnedFd>) -> RawFd {
+    fd.as_ref().map_or(-1, AsRawFd::as_raw_fd)
+}
+
+fn terminate(task: &mut Task) -> Result<(), String> {
     let group = -(task.child.id() as i32);
     // SAFETY: kill takes a process group id and a signal.
     unsafe { libc::kill(group, libc::SIGTERM) };
     let until = Instant::now() + GRACE;
+    let mut reap_error = None;
     while Instant::now() < until {
-        // The leader is reaped, and the group is gone when nobody of it is left:
-        // a descendant that ignores the signal is waited for, then killed.
-        let _ = task.child.try_wait();
+        if let Err(err) = task.child.try_wait() {
+            reap_error = Some(err);
+        }
         // SAFETY: signal 0 only asks whether the group has a process.
-        if unsafe { libc::kill(group, 0) } != 0 {
-            return;
+        if unsafe { libc::kill(group, 0) } < 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    // SAFETY: as above.
-    unsafe { libc::kill(group, libc::SIGKILL) };
-    let _ = task.child.wait();
-}
-
-fn status(task: &mut Task) -> Option<i32> {
-    let ended = task.child.try_wait().ok().flatten()?;
-    Some(
-        ended
-            .code()
-            .unwrap_or_else(|| 128 + ended.signal().unwrap_or(0)),
-    )
-}
-
-/// Relays between the client and the task until the task ends, and returns
-/// its status. The task is stopped when the client leaves.
-fn relay(socket: &mut UnixStream, decoder: &mut Decoder, task: &mut Task) -> Result<i32, String> {
-    let mut left = false;
-    // What came with the request, as input or its end, is not waited for.
-    while let Some(frame) = decoder.frame()? {
-        handle(task, frame);
+    if Instant::now() >= until {
+        // SAFETY: as above.
+        unsafe { libc::kill(group, libc::SIGKILL) };
     }
-    let code = loop {
-        let mut watched = vec![libc::pollfd {
-            fd: socket.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }];
-        for fd in [&task.output, &task.error].into_iter().flatten() {
-            watched.push(libc::pollfd {
-                fd: fd.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            });
-        }
-        // SAFETY: poll reads and writes the array it is given.
-        unsafe { libc::poll(watched.as_mut_ptr(), watched.len() as libc::nfds_t, TICK) };
-        if watched[0].revents != 0 {
-            match decoder.feed(socket) {
-                Ok(false) => {}
-                Ok(true) | Err(_) => left = true,
+    task.child
+        .wait()
+        .err()
+        .or(reap_error)
+        .map_or(Ok(()), |err| Err(format!("cannot reap the task: {err}")))
+}
+
+/// Relays until the task has ended and its exit frame has been sent.
+fn relay(socket: &mut UnixStream, decoder: &mut Decoder, task: &mut Task) -> Result<(), String> {
+    let mut output = VecDeque::new();
+    let mut input = VecDeque::new();
+    let mut input_ended = false;
+    let mut exit_queued = false;
+    let mut stalled = None;
+    loop {
+        // Keep at most one decoded input frame pending. The decoder holds
+        // any bytes already read with it, including bytes sent with Hello.
+        while input.is_empty() {
+            match decoder.frame()? {
+                Some(Frame::Input(bytes)) if !input_ended && task.input.is_some() => {
+                    input.extend(bytes)
+                }
+                Some(Frame::InputEnd) if !input_ended => {
+                    input_ended = true;
+                    if task.terminal && task.input.is_some() {
+                        // A terminal gets its end of file as a character.
+                        input.push_back(4);
+                    } else {
+                        task.input = None;
+                    }
+                }
+                Some(Frame::Resize(rows, columns)) if task.terminal && task.output.is_some() => {
+                    resize(raw(&task.output), rows, columns);
+                }
+                Some(_) => {}
+                None => break,
             }
-            while let Some(frame) = decoder.frame()? {
-                handle(task, frame);
+        }
+
+        if task.output.is_none() && task.error.is_none() && output.is_empty() {
+            if exit_queued {
+                return Ok(());
+            }
+            // Keep the leader's PID reserved while output can still stall.
+            if let Some(ended) = task
+                .child
+                .try_wait()
+                .map_err(|err| format!("cannot check the task: {err}"))?
+            {
+                task.input = None;
+                input.clear();
+                let code = ended
+                    .code()
+                    .unwrap_or_else(|| 128 + ended.signal().unwrap_or(0));
+                output.extend(Frame::Exit(code).encode());
+                exit_queued = true;
             }
         }
-        if left {
-            terminate(task);
+
+        // Leave space for one frame from each output stream on this poll.
+        let full = output.len() > OUTPUT_CAPACITY - 2 * (CHUNK + 5);
+        if full
+            || exit_queued
+            || (task.output.is_none() && task.error.is_none() && !output.is_empty())
+        {
+            if stalled.get_or_insert_with(Instant::now).elapsed() >= OUTPUT_STALL {
+                return Err("The client stopped reading task output".to_string());
+            }
+        } else {
+            stalled = None;
+        }
+        let mut events = libc::POLLRDHUP;
+        if input.is_empty() {
+            events |= libc::POLLIN;
+        }
+        if !output.is_empty() {
+            events |= libc::POLLOUT;
+        }
+        let read = if full { 0 } else { libc::POLLIN };
+        let mut watched = [
+            socket::watched(socket.as_raw_fd(), events),
+            socket::watched(if full { -1 } else { raw(&task.output) }, read),
+            socket::watched(if full { -1 } else { raw(&task.error) }, read),
+            socket::watched(
+                if input.is_empty() {
+                    -1
+                } else {
+                    raw(&task.input)
+                },
+                libc::POLLOUT,
+            ),
+        ];
+        socket::poll(&mut watched, TICK)?;
+        let events = watched[0].revents;
+        if events & (libc::POLLERR | libc::POLLHUP | libc::POLLRDHUP | libc::POLLNVAL) != 0 {
             return Err("The client left before the task ended".to_string());
         }
-        if !pump(&mut task.output, socket, Frame::Output)
-            || !pump(&mut task.error, socket, Frame::Error)
+        if events & libc::POLLIN != 0
+            && decoder
+                .feed_ready(socket)
+                .map_err(|err| format!("cannot read client input: {err}"))?
         {
-            terminate(task);
-            return Err("The client cannot be written to".to_string());
+            return Err("The client left before the task ended".to_string());
         }
-        if let Some(code) = status(task) {
-            // What the task printed last may not have been read yet.
-            if !pump(&mut task.output, socket, Frame::Output)
-                || !pump(&mut task.error, socket, Frame::Error)
-            {
-                return Err("The client cannot be written to".to_string());
+        if events & libc::POLLOUT != 0
+            && socket::write_pending(&mut output, |bytes| socket.write(bytes))
+                .map_err(|err| format!("cannot write to the client: {err}"))?
+                > 0
+        {
+            stalled = None;
+        }
+        if watched[1].revents != 0 {
+            pump(&mut task.output, &mut output, Frame::Output, task.terminal)?;
+        }
+        if watched[2].revents != 0 {
+            pump(&mut task.error, &mut output, Frame::Error, false)?;
+        }
+        if watched[3].revents != 0 {
+            let result = socket::write_pending(&mut input, |bytes| {
+                // SAFETY: write reads from the live slice for the duration of the call.
+                let count =
+                    unsafe { libc::write(raw(&task.input), bytes.as_ptr().cast(), bytes.len()) };
+                if count < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(count as usize)
+                }
+            });
+            if let Err(err) = result {
+                if err.kind() == io::ErrorKind::BrokenPipe
+                    || (task.terminal && err.raw_os_error() == Some(libc::EIO))
+                {
+                    task.input = None;
+                    input.clear();
+                } else {
+                    return Err(format!("cannot write task input: {err}"));
+                }
             }
-            break code;
         }
-    };
-    Ok(code)
+    }
 }
 
 fn refuse(socket: &mut UnixStream, why: &str) {
@@ -331,22 +389,33 @@ fn refuse(socket: &mut UnixStream, why: &str) {
 /// Serves the connection on standard input. A task that ended, whatever its
 /// status, is served: the status is the client's to report, so that a failed
 /// task does not make the unit of the connection fail.
-pub fn run() -> Result<bool, String> {
-    // SAFETY: dup of standard input, which systemd made the connection.
-    let duplicated = unsafe { libc::dup(0) };
+pub fn run(commands: &[String]) -> Result<bool, String> {
+    // SAFETY: duplicate standard input with close-on-exec, which systemd made the connection.
+    let duplicated = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 3) };
     if duplicated < 0 {
         return Err(os_error("cannot use the connection"));
     }
     // SAFETY: the descriptor is new and nothing else owns it.
     let mut socket = unsafe { UnixStream::from_raw_fd(duplicated) };
+    socket
+        .set_nonblocking(true)
+        .map_err(|err| format!("cannot make the connection non-blocking: {err}"))?;
     let mut decoder = Decoder::default();
+    let deadline = Instant::now() + HANDSHAKE;
     let hello = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("The client did not send a request within ten seconds".to_string());
+        }
         if let Some(frame) = decoder.frame()? {
             break frame;
         }
-        if decoder
-            .feed(&mut socket)
-            .map_err(|err| format!("cannot read the request: {err}"))?
+        let mut watched = [socket::watched(socket.as_raw_fd(), libc::POLLIN)];
+        socket::poll(&mut watched, remaining.as_millis().max(1) as i32)?;
+        if watched[0].revents != 0
+            && decoder
+                .feed_ready(&mut socket)
+                .map_err(|err| format!("cannot read the request: {err}"))?
         {
             return Err("The client left before it asked".to_string());
         }
@@ -355,14 +424,15 @@ pub fn run() -> Result<bool, String> {
         refuse(&mut socket, "The first thing said must be the request");
         return Ok(true);
     };
-    let request =
-        match Request::parse(&json).and_then(|request| allowed(&request.args).map(|()| request)) {
-            Ok(request) => request,
-            Err(why) => {
-                refuse(&mut socket, &why);
-                return Ok(true);
-            }
-        };
+    let request = match Request::parse(&json)
+        .and_then(|request| allowed(&request.args, commands).map(|()| request))
+    {
+        Ok(request) => request,
+        Err(why) => {
+            refuse(&mut socket, &why);
+            return Ok(true);
+        }
+    };
     // One run at a time, with the automatic update.
     let _lock = match state::run_lock() {
         Ok(Some(lock)) => lock,
@@ -378,8 +448,9 @@ pub fn run() -> Result<bool, String> {
             return Ok(true);
         }
     };
-    let uid = peer(&socket).map_or("?".to_string(), |uid| uid.to_string());
-    eprintln!("nxf serve: user {uid} runs: nxf {}", request.args.join(" "));
+    let uid = peer(&socket)?;
+    let audit = format!("nxf serve: user {uid} runs: nxf {:?}\n", request.args);
+    let _ = io::stderr().write_all(audit.as_bytes());
     let mut task = match start(&request) {
         Ok(task) => task,
         Err(why) => {
@@ -387,9 +458,11 @@ pub fn run() -> Result<bool, String> {
             return Ok(true);
         }
     };
-    let code = relay(&mut socket, &mut decoder, &mut task)?;
-    socket::send(&mut socket, &Frame::Exit(code))
-        .map_err(|err| format!("cannot say how the task ended: {err}"))?;
-    let _ = socket.flush();
-    Ok(true)
+    match relay(&mut socket, &mut decoder, &mut task) {
+        Ok(()) => Ok(true),
+        Err(why) => match terminate(&mut task) {
+            Ok(()) => Err(why),
+            Err(cleanup) => Err(format!("{why}\n{cleanup}")),
+        },
+    }
 }

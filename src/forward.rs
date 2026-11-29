@@ -3,15 +3,15 @@
 //! terminal, or the pipes, to it. The task then sees the environment of the
 //! service, whoever asked for it.
 
-use std::io::{Read, Write};
+use std::collections::VecDeque;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::env;
-use crate::serve::FORWARDED;
-use crate::socket::{self, Decoder, Frame, Request, CHUNK};
+use crate::socket::{self, Decoder, Frame, Request, CHUNK, FORWARDED};
 
 /// How often the size of the terminal is looked at, in milliseconds.
 const TICK: i32 = 200;
@@ -23,7 +23,7 @@ extern "C" fn resized(_: libc::c_int) {
 }
 
 /// Where the module puts the socket.
-pub const SOCKET: &str = "/run/nxf/nxf.sock";
+const SOCKET: &str = "/run/nxf/nxf.sock";
 
 /// The socket that runs the tasks: the one `NXF_SOCKET` names, or the module's
 /// when the machine has it. The machine's own is found without the variable,
@@ -91,7 +91,7 @@ fn cannot_reach(path: &Path, err: &std::io::Error) -> String {
         std::io::ErrorKind::PermissionDenied => {
             "Only root and the members of the group nxf may run tasks."
         }
-        _ => "Start nxf.socket, or unset NXF_SOCKET to run the task here.",
+        _ => "Start nxf.socket, or set NXF_SOCKET= to run the task here.",
     };
     format!("cannot reach {}: {err}\n{hint}", path.display())
 }
@@ -111,8 +111,9 @@ pub fn run(path: &Path, args: &[String]) -> Result<i32, String> {
             .filter_map(|name| Some((name.to_string(), env::text(name)?)))
             .collect(),
     };
-    socket::send(&mut socket, &Frame::Hello(request.to_json()))
-        .map_err(|err| format!("cannot ask {}: {err}", path.display()))?;
+    socket
+        .set_nonblocking(true)
+        .map_err(|err| cannot_reach(path, &err))?;
     // With a terminal on both ends the keys go as they are typed. The terminal
     // is taken over only then; a script's pipe needs no such thing.
     let _raw = (terminal && is_terminal(0)).then(Raw::enter).flatten();
@@ -120,69 +121,81 @@ pub fn run(path: &Path, args: &[String]) -> Result<i32, String> {
         // SAFETY: the handler only stores a flag.
         unsafe { libc::signal(libc::SIGWINCH, resized as *const () as libc::sighandler_t) };
     }
-    relay(&mut socket, path)
+    relay(&mut socket, path, Frame::Hello(request.to_json()))
 }
 
-fn relay(socket: &mut UnixStream, path: &Path) -> Result<i32, String> {
+fn relay(socket: &mut UnixStream, path: &Path, hello: Frame) -> Result<i32, String> {
     let mut decoder = Decoder::default();
     let mut typing = true;
     let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
-    let mut keys = std::io::stdin();
+    let mut pending = VecDeque::from(hello.encode());
     loop {
-        let mut watched = vec![libc::pollfd {
-            fd: socket.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }];
-        if typing {
-            watched.push(libc::pollfd {
-                fd: 0,
-                events: libc::POLLIN,
-                revents: 0,
-            });
+        let mut events = libc::POLLIN;
+        if !pending.is_empty() {
+            events |= libc::POLLOUT;
         }
-        // SAFETY: poll reads and writes the array it is given.
-        unsafe { libc::poll(watched.as_mut_ptr(), watched.len() as libc::nfds_t, TICK) };
-        if RESIZED.swap(false, Ordering::Relaxed) {
-            let (rows, columns) = size();
-            let _ = socket::send(socket, &Frame::Resize(rows, columns));
-        }
-        if typing && watched.get(1).is_some_and(|keys| keys.revents != 0) {
-            let mut chunk = [0u8; CHUNK];
-            match keys.read(&mut chunk) {
-                Ok(count @ 1..) => {
-                    let _ = socket::send(socket, &Frame::Input(chunk[..count].to_vec()));
+        let stdin = if typing && pending.is_empty() { 0 } else { -1 };
+        let mut watched = [
+            socket::watched(socket.as_raw_fd(), events),
+            socket::watched(stdin, libc::POLLIN),
+        ];
+        socket::poll(&mut watched, TICK)?;
+        if watched[0].revents & !libc::POLLOUT != 0 {
+            let closed = decoder
+                .feed_ready(socket)
+                .map_err(|err| format!("cannot read from {}: {err}", path.display()))?;
+            while let Some(frame) = decoder.frame()? {
+                match frame {
+                    Frame::Output(bytes) => {
+                        let _ = stdout.write_all(&bytes).and_then(|()| stdout.flush());
+                    }
+                    Frame::Error(bytes) => {
+                        let _ = stderr.write_all(&bytes).and_then(|()| stderr.flush());
+                    }
+                    Frame::Exit(code) => return Ok(code),
+                    Frame::Refused(why) => return Err(why),
+                    _ => {}
                 }
-                Ok(0) | Err(_) => {
+            }
+            if closed {
+                return Err(format!(
+                    "{} closed the connection before the task ended\nThe journal of nxf@.service says why.",
+                    path.display()
+                ));
+            }
+        }
+        if watched[0].revents & libc::POLLOUT != 0 {
+            if let Err(err) = socket::write_pending(&mut pending, |bytes| socket.write(bytes)) {
+                if err.kind() == io::ErrorKind::BrokenPipe {
+                    pending.clear();
                     typing = false;
-                    let _ = socket::send(socket, &Frame::InputEnd);
+                } else {
+                    return Err(format!("cannot write to {}: {err}", path.display()));
                 }
             }
         }
-        if watched[0].revents == 0 {
-            continue;
+        if pending.is_empty() && RESIZED.swap(false, Ordering::Relaxed) {
+            let (rows, columns) = size();
+            pending.extend(Frame::Resize(rows, columns).encode());
         }
-        let closed = decoder
-            .feed(socket)
-            .map_err(|err| format!("cannot read from {}: {err}", path.display()))?;
-        while let Some(frame) = decoder.frame()? {
-            match frame {
-                Frame::Output(bytes) => {
-                    let _ = stdout.write_all(&bytes).and_then(|()| stdout.flush());
+        if watched[1].revents != 0 {
+            let mut chunk = [0u8; CHUNK];
+            // SAFETY: read fills at most the live buffer's length.
+            let count = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if count > 0 {
+                pending.extend(Frame::Input(chunk[..count as usize].to_vec()).encode());
+            } else if count == 0 {
+                typing = false;
+                pending.extend(Frame::InputEnd.encode());
+            } else {
+                let err = io::Error::last_os_error();
+                if !matches!(
+                    err.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) {
+                    return Err(format!("cannot read standard input: {err}"));
                 }
-                Frame::Error(bytes) => {
-                    let _ = stderr.write_all(&bytes).and_then(|()| stderr.flush());
-                }
-                Frame::Exit(code) => return Ok(code),
-                Frame::Refused(why) => return Err(why),
-                _ => {}
             }
-        }
-        if closed {
-            return Err(format!(
-                "{} closed the connection before the task ended\nThe journal of nxf@.service says why.",
-                path.display()
-            ));
         }
     }
 }

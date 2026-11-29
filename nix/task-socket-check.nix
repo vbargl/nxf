@@ -102,7 +102,7 @@ pkgs.testers.runNixOSTest {
 
     # The server said whose task it ran.
     uid = machine.succeed("id -u alice").strip()
-    machine.succeed("journalctl --no-pager | grep -F 'user " + uid + " runs: nxf build'")
+    machine.succeed(f"journalctl --no-pager | grep -F 'user {uid} runs: nxf [\"build\"]'")
 
     # A user outside the group has no access to the socket, and the task is not run here instead.
     result = machine.fail("sudo -u outsider nxf build 2>&1")

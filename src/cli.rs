@@ -418,7 +418,7 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             Ok(true)
         }
         Cmd::AutoUpdate { state } => auto_update::run(&state.unwrap_or_else(state::updater_dir)),
-        Cmd::Serve => serve::run(),
+        Cmd::Serve => serve::run(&commands()),
     }
 }
 

@@ -65,8 +65,8 @@ fn machine() -> (Fixture, PathBuf) {
 }
 
 /// Asks the server for something, as a client that is not nxf would.
-fn ask(socket: &PathBuf, request: &Request) -> Vec<Frame> {
-    let mut stream = UnixStream::connect(socket).unwrap();
+fn ask(socket: &Path, request: &Request) -> Vec<Frame> {
+    let mut stream = connect(socket);
     socket::send(&mut stream, &Frame::Hello(request.to_json())).unwrap();
     let mut decoder = Decoder::default();
     let mut frames = Vec::new();
@@ -209,13 +209,17 @@ impl Terminal {
         let mut shown = Vec::new();
         let end = Instant::now() + Duration::from_secs(20);
         loop {
+            let ended = self.client.try_wait().unwrap().is_some();
             let mut watched = libc::pollfd {
                 fd: self.master.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
             // SAFETY: poll reads and writes the one pollfd it is given.
-            unsafe { libc::poll(&mut watched, 1, 100) };
+            unsafe { libc::poll(&mut watched, 1, if ended { 0 } else { 100 }) };
+            if ended && watched.revents & libc::POLLIN == 0 {
+                break;
+            }
             if watched.revents != 0 {
                 let mut chunk = [0u8; 4096];
                 // SAFETY: read into a buffer of the size given.
@@ -298,14 +302,17 @@ fn request_protocol() {
     let sent = request(&["build", "--json"]);
     assert_eq!(Request::parse(&sent.to_json()), Ok(sent));
     let other = r#"{"protocol": 99, "args": ["build"]}"#;
-    assert_contains(&Request::parse(other).unwrap_err(), "talks protocol");
+    assert_contains(
+        &Request::parse(other).unwrap_err(),
+        "This nxf talks protocol 99 and the server talks 1",
+    );
     assert_contains(&Request::parse("not json").unwrap_err(), "no JSON");
 }
 
 /// A task is run by the server: the same run as at the keyboard, with its
 /// output and its status.
 #[test]
-fn task_through_the_socket() {
+fn task() {
     let (fx, _) = machine();
     let ran = fx.run(&["build"]);
     ran.ok();
@@ -351,7 +358,7 @@ fn failure_comes_back() {
 
 /// `--json` keeps its shape: the results on standard output, the text on standard error.
 #[test]
-fn json_through_the_socket() {
+fn json() {
     let (fx, _) = machine();
     let ran = fx.run(&["--json", "build"]);
     ran.ok();
@@ -361,7 +368,7 @@ fn json_through_the_socket() {
 
 /// The socket is the one named, the machine's own when it is there, and none when the setting is empty.
 #[test]
-fn which_socket() {
+fn selection() {
     let dir = common::temp_dir("which");
     let machine = dir.join("machine.sock");
     let named = |path: &str| Some(path.to_string());
@@ -443,7 +450,7 @@ fn only_tasks() {
 /// With a terminal on the client the task gets one: the output is that of a
 /// terminal, and the task runs as it does at a keyboard.
 #[test]
-fn terminal_through_the_socket() {
+fn terminal() {
     let (fx, _) = machine();
     let ran = fx.terminal(100, &["build"]);
     ran.ok();
@@ -528,13 +535,19 @@ fn stubborn_descendant_is_killed() {
     until("the build", || !said(&pids).is_empty());
     let started = said(&pids);
     let (task, sleeper) = started.split_once(' ').unwrap();
+    let left = Instant::now();
     client.kill().unwrap();
     client.wait().unwrap();
-    // The task ends at the signal; the sleeper does not, until it is killed.
-    until("the task to stop", || !alive(task));
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(alive(sleeper), "the sleeper ignores SIGTERM");
-    let end = Instant::now() + Duration::from_secs(20);
+    let early = left + Duration::from_secs(5);
+    while Instant::now() < early {
+        assert!(
+            alive(sleeper),
+            "the sleeper was killed before its grace period"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(task) && alive(sleeper));
+    let end = left + Duration::from_secs(14);
     while alive(sleeper) {
         assert!(Instant::now() < end, "the sleeper was not killed");
         std::thread::sleep(Duration::from_millis(100));
@@ -684,14 +697,14 @@ fn serve_needs_a_connection() {
 
 /// A socket that the user may not use is said as that, and the task is not run here instead.
 #[test]
-fn socket_of_another_group() {
+fn other_group() {
     // The mode of a socket does not bind root.
     // SAFETY: geteuid has no arguments.
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
     let (fx, socket) = machine();
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
     let ran = fx.run(&["build"]);
     assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
     assert_contains(&ran.stderr, "cannot reach");
@@ -701,9 +714,318 @@ fn socket_of_another_group() {
 
 /// The empty socket override reaches the real CLI and runs the task locally.
 #[test]
-fn empty_socket_is_local() {
+fn empty_override_is_local() {
     let mut fx = fixture();
     fx.set("NXF_SOCKET", Path::new(""));
     fx.run(&["build"]).ok();
     assert_eq!(fx.nh_actions(), ["build"]);
+}
+
+/// Requests accept at most 64 arguments, of at most 4096 bytes each.
+#[test]
+fn request_limits() {
+    let longest = "é".repeat(2048);
+    let at_limit = request(&[longest.as_str(); 64]);
+    assert_eq!(Request::parse(&at_limit.to_json()), Ok(at_limit));
+    let too_many = request(&["build"; 65]);
+    assert_contains(
+        &Request::parse(&too_many.to_json()).unwrap_err(),
+        "64 arguments",
+    );
+    let too_long = request(&["build", &(longest + "x")]);
+    assert_contains(
+        &Request::parse(&too_long.to_json()).unwrap_err(),
+        "4096 bytes",
+    );
+}
+
+fn connect(path: &Path) -> UnixStream {
+    let stream = UnixStream::connect(path).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream
+}
+
+/// An incomplete request is closed about ten seconds after connecting.
+#[test]
+fn incomplete_request_expires() {
+    use std::io::Read;
+
+    let (_fx, path) = machine();
+    let mut stream = connect(&path);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(14)))
+        .unwrap();
+    let start = Instant::now();
+    stream.write_all(&[b'H', 0]).unwrap();
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    assert!(start.elapsed() >= Duration::from_secs(9));
+    assert!(start.elapsed() < Duration::from_secs(14));
+}
+
+/// An invalid frame during a task stops the whole group and frees the lock.
+#[test]
+fn invalid_frame_stops_the_task() {
+    use std::io::Read;
+
+    let release = common::temp_dir("release").join("go");
+    let pids = common::temp_dir("pids").join("pids");
+    let (_fx, path) = machine_with(&[("NXF_TEST_NH_WAIT", &release), ("NXF_TEST_NH_PIDS", &pids)]);
+    let mut stream = connect(&path);
+    socket::send(&mut stream, &Frame::Hello(request(&["build"]).to_json())).unwrap();
+    until("the build", || !said(&pids).is_empty());
+    let started = said(&pids);
+    let (task, sleeper) = started.split_once(' ').unwrap();
+    stream.write_all(&[b'R', 0, 0, 0, 0]).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(14)))
+        .unwrap();
+    stream.read_to_end(&mut Vec::new()).unwrap();
+    assert!(!alive(task) && !alive(sleeper));
+    assert_eq!(
+        ask(&path, &request(&["--dry-run", "build"])).last(),
+        Some(&Frame::Exit(0))
+    );
+}
+
+/// A FIFO at the run lock is refused even when nobody holds it open.
+#[test]
+fn fifo_lock_is_refused() {
+    let (fx, path) = machine();
+    std::fs::create_dir_all(&fx.updater).unwrap();
+    let lock = fx.updater.join("run.lock");
+    let name = std::ffi::CString::new(lock.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: the name is a live NUL-terminated path in the fixture.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    use std::os::unix::fs::OpenOptionsExt;
+    let open_reader = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&lock)
+            .unwrap()
+    };
+    let refuse = |hint| {
+        let mut stream = connect(&path);
+        socket::send(&mut stream, &Frame::Hello(request(&["build"]).to_json())).unwrap();
+        let mut decoder = Decoder::default();
+        loop {
+            let read = decoder.feed(&mut stream);
+            // Unblock a server that regressed to a blocking open before failing.
+            let _reader = read.is_err().then(open_reader);
+            assert!(!read.unwrap());
+            if let Some(frame) = decoder.frame().unwrap() {
+                let Frame::Refused(why) = frame else {
+                    panic!("expected refusal, got {frame:?}")
+                };
+                assert_contains(&why, hint);
+                break;
+            }
+        }
+    };
+    refuse("cannot open");
+    // With a reader the open succeeds, so the descriptor type check must refuse it.
+    let _reader = open_reader();
+    refuse("not a regular file");
+    assert!(fx.nh_calls().is_empty());
+}
+
+fn nonreading_build(fx: &Fixture, release: &Path) {
+    common::write_script(&fx.dir.join("bin/nh"), &format!(
+        "#!/usr/bin/env bash\nsleep 1\nprintf 'still running\\n' > /proc/$PPID/fd/1\nfor _ in $(seq 500); do [[ -e '{}' ]] && exit 1; sleep 0.02; done\nexit 2\n",
+        release.display(),
+    ));
+}
+
+/// A client that sends more than the child can take still receives output and exit.
+#[test]
+fn input_flood_keeps_output_flowing() {
+    let (fx, _) = machine();
+    let release = fx.dir.join("release");
+    let shown = fx.dir.join("shown");
+    let input = fx.dir.join("input");
+    nonreading_build(&fx, &release);
+    std::fs::write(&input, vec![b'a'; 4 << 20]).unwrap();
+    let mut client = fx
+        .command(&["build"])
+        .stdin(std::fs::File::open(input).unwrap())
+        .stdout(std::fs::File::create(&shown).unwrap())
+        .spawn()
+        .unwrap();
+    until("output from a task with full stdin", || {
+        said(&shown).contains("still running")
+    });
+    std::fs::write(release, "").unwrap();
+    assert_eq!(finish(&mut client).code(), Some(1));
+}
+
+/// One input frame larger than the pipe still leaves the server free to relay output.
+#[test]
+fn oversized_input_keeps_output_flowing() {
+    let (fx, path) = machine();
+    let release = fx.dir.join("release");
+    nonreading_build(&fx, &release);
+    let mut stream = connect(&path);
+    socket::send(&mut stream, &Frame::Hello(request(&["build"]).to_json())).unwrap();
+    socket::send(&mut stream, &Frame::Input(vec![b'a'; 1 << 20])).unwrap();
+    let mut decoder = Decoder::default();
+    let result = (|| {
+        while !decoder.feed(&mut stream)? {
+            while let Some(frame) = decoder.frame().unwrap() {
+                if matches!(frame, Frame::Output(bytes) if bytes.windows(13).any(|part| part == b"still running"))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok::<_, std::io::Error>(false)
+    })();
+    std::fs::write(release, "").unwrap();
+    assert!(
+        result.unwrap(),
+        "the server closed without relaying live output"
+    );
+}
+
+/// Output fills a bounded relay and a reader that never resumes loses its task.
+#[test]
+fn stalled_output_releases_the_lock() {
+    let (fx, path) = machine();
+    let writer = fx.dir.join("writer");
+    let finished = fx.dir.join("finished");
+    common::write_script(&fx.dir.join("bin/nh"), &format!(
+        "#!/usr/bin/env bash\necho $$ > '{}'\nhead -c 16777216 /dev/zero > /proc/$PPID/fd/1\ntouch '{}'\nexit 1\n",
+        writer.display(), finished.display(),
+    ));
+    let mut stream = connect(&path);
+    socket::send(&mut stream, &Frame::Hello(request(&["build"]).to_json())).unwrap();
+    until("the output writer", || !said(&writer).is_empty());
+    let pid = said(&writer);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        assert!(alive(&pid));
+        assert!(
+            !finished.exists(),
+            "the task finished writing while the client was stalled"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    while alive(&pid)
+        || !matches!(
+            ask(&path, &request(&["--dry-run", "build"])).last(),
+            Some(Frame::Exit(0))
+        )
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(75),
+            "the stalled reader kept the run lock"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(start.elapsed() >= Duration::from_secs(59));
+    assert!(!finished.exists());
+    drop(stream);
+}
+
+/// Short pipe writes keep all input in order before EOF reaches the task.
+#[test]
+fn short_writes_keep_input() {
+    let (fx, path) = machine();
+    let copy = fx.dir.join("copied");
+    common::write_script(
+        &fx.dir.join("bin/nh"),
+        &format!(
+            "#!/usr/bin/env bash\ncat /proc/$PPID/fd/0 > '{}'\nexit 1\n",
+            copy.display()
+        ),
+    );
+    let bytes: Vec<u8> = (0..256 * 1024).map(|offset| (offset % 251) as u8).collect();
+    let mut stream = connect(&path);
+    for frame in [
+        Frame::Hello(request(&["build"]).to_json()),
+        Frame::Input(bytes.clone()),
+        Frame::InputEnd,
+    ] {
+        socket::send(&mut stream, &frame).unwrap();
+    }
+    let mut decoder = Decoder::default();
+    'read: loop {
+        assert!(
+            !decoder.feed(&mut stream).unwrap(),
+            "server closed before exit"
+        );
+        while let Some(frame) = decoder.frame().unwrap() {
+            if matches!(frame, Frame::Exit(1)) {
+                break 'read;
+            }
+        }
+    }
+    assert!(
+        std::fs::read(copy).unwrap() == bytes,
+        "the task received different bytes"
+    );
+}
+
+/// A path that leads to a regular file through a link cannot be locked.
+#[test]
+fn symlink_lock_is_refused() {
+    let (fx, path) = machine();
+    std::fs::create_dir_all(&fx.updater).unwrap();
+    let target = fx.dir.join("regular");
+    std::fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(target, fx.updater.join("run.lock")).unwrap();
+    let mut stream = connect(&path);
+    socket::send(&mut stream, &Frame::Hello(request(&["build"]).to_json())).unwrap();
+    let mut decoder = Decoder::default();
+    loop {
+        assert!(!decoder.feed(&mut stream).unwrap());
+        if let Some(frame) = decoder.frame().unwrap() {
+            let Frame::Refused(why) = frame else {
+                panic!("expected refusal, got {frame:?}")
+            };
+            assert_contains(&why, "cannot open");
+            break;
+        }
+    }
+    assert!(fx.nh_calls().is_empty());
+}
+
+/// The audit line identifies the connection's UID and escapes control bytes.
+#[test]
+fn audit_escapes_arguments() {
+    use std::io::Read;
+
+    let fx = fixture();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let mut child = fx
+        .command(&["serve"])
+        .stdin(Stdio::from(OwnedFd::from(server.try_clone().unwrap())))
+        .stdout(Stdio::from(OwnedFd::from(server)))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let argument = "unknown\n\x1b";
+    socket::send(&mut client, &Frame::Hello(request(&[argument]).to_json())).unwrap();
+    client.read_to_end(&mut Vec::new()).unwrap();
+    assert!(finish(&mut child).success());
+    let mut journal = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut journal)
+        .unwrap();
+    // SAFETY: geteuid reads the effective user ID of this process.
+    let uid = unsafe { libc::geteuid() };
+    assert_eq!(
+        journal,
+        format!("nxf serve: user {uid} runs: nxf [{argument:?}]\n")
+    );
 }

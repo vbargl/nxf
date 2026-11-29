@@ -124,16 +124,24 @@ pub fn hold_file() -> PathBuf {
 /// kept while the file lives, and the system drops it when the process ends.
 pub fn run_lock() -> Result<Option<std::fs::File>, String> {
     use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = updater_dir();
     let file = dir.join(RUN);
     let opened = std::fs::create_dir_all(&dir).and_then(|()| {
         std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .write(true)
             .open(&file)
     });
     let lock = opened.map_err(|err| format!("cannot open {}: {err}", file.display()))?;
+    let metadata = lock
+        .metadata()
+        .map_err(|err| format!("cannot inspect {}: {err}", file.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{} is not a regular file", file.display()));
+    }
     // SAFETY: flock takes a file descriptor that lives through the call.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
         return Ok(Some(lock));

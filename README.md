@@ -324,9 +324,9 @@ The flake provides the package and a NixOS module:
 
 `services.nxf.enable` installs the command and sets `NXF_FLAKE` to
 `services.nxf.flake` (default `/etc/nixos`). It also creates the user and the
-group `nxf`, lets the user `nxf` use sudo without a password (the rule goes to
-`security.sudo` or to `security.sudo-rs`, whichever is enabled) and the group
-none, opens the socket `/run/nxf/nxf.sock` for the group, through which tasks
+group `nxf`, gives passwordless sudo exclusively to the user `nxf` (through
+`security.sudo` or `security.sudo-rs`, whichever is enabled), opens the
+socket `/run/nxf/nxf.sock` for the group, through which tasks
 run as the user `nxf`, creates `/var/lib/nxf`, hands the flake directory and
 that state over to the user and the group, and makes Git trust the flake
 directory for every user; see
