@@ -402,6 +402,7 @@ fn no_server() {
     assert_eq!(ran.code, 1);
     assert_contains(&ran.stderr, "cannot reach");
     assert_contains(&ran.stderr, "nobody-listens");
+    assert_contains(&ran.stderr, "set NXF_SOCKET= to run the task here");
     assert!(fx.nh_calls().is_empty());
 }
 
@@ -522,7 +523,7 @@ fn client_leaves() {
 fn stubborn_descendant_is_killed() {
     let release = common::temp_dir("release").join("go");
     let pids = common::temp_dir("pids").join("pids");
-    let (fx, _) = machine_with(&[
+    let (fx, socket) = machine_with(&[
         ("NXF_TEST_NH_WAIT", &release),
         ("NXF_TEST_NH_PIDS", &pids),
         ("NXF_TEST_NH_STUBBORN", Path::new("1")),
@@ -547,11 +548,23 @@ fn stubborn_descendant_is_killed() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!alive(task) && alive(sleeper));
+    // The lock is kept while something the task started is still there, even
+    // though the leader of the task has ended.
+    match &ask(&socket, &request(&["--dry-run", "build"]))[..] {
+        [Frame::Refused(said)] => assert_contains(said, "Another run is going on"),
+        other => panic!("{other:?}"),
+    }
     let end = left + Duration::from_secs(14);
     while alive(sleeper) {
         assert!(Instant::now() < end, "the sleeper was not killed");
         std::thread::sleep(Duration::from_millis(100));
     }
+    until("the lock", || {
+        matches!(
+            ask(&socket, &request(&["--dry-run", "build"])).last(),
+            Some(Frame::Exit(0))
+        )
+    });
 }
 
 /// The task has the environment of the server and takes from the client only
@@ -836,7 +849,8 @@ fn fifo_lock_is_refused() {
 
 fn nonreading_build(fx: &Fixture, release: &Path) {
     common::write_script(&fx.dir.join("bin/nh"), &format!(
-        "#!/usr/bin/env bash\nsleep 1\nprintf 'still running\\n' > /proc/$PPID/fd/1\nfor _ in $(seq 500); do [[ -e '{}' ]] && exit 1; sleep 0.02; done\nexit 2\n",
+        "#!/usr/bin/env bash\nsleep 1\nprintf 'still running\\n' > /proc/$PPID/fd/1\nfor _ in $(seq 500); do [[ -e '{}' ]] && break; sleep 0.02; done\n[[ -e '{}' ]] || exit 2\nln -sfn \"$NXF_TEST_BUILD\" \"${{@: -1}}\"\n",
+        release.display(),
         release.display(),
     ));
 }
@@ -860,7 +874,8 @@ fn input_flood_keeps_output_flowing() {
         said(&shown).contains("still running")
     });
     std::fs::write(release, "").unwrap();
-    assert_eq!(finish(&mut client).code(), Some(1));
+    // The task ended well, so a relay that failed on its closed input shows.
+    assert_eq!(finish(&mut client).code(), Some(0));
 }
 
 /// One input frame larger than the pipe still leaves the server free to relay output.
@@ -889,6 +904,23 @@ fn oversized_input_keeps_output_flowing() {
         result.unwrap(),
         "the server closed without relaying live output"
     );
+    // The task ended well, so a relay that failed on its closed input shows.
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let exit = loop {
+        decoder.feed(&mut stream).unwrap();
+        let mut found = None;
+        while let Some(frame) = decoder.frame().unwrap() {
+            if let Frame::Exit(code) = frame {
+                found = Some(code);
+            }
+        }
+        if let Some(code) = found {
+            break code;
+        }
+    };
+    assert_eq!(exit, 0);
 }
 
 /// Output fills a bounded relay and a reader that never resumes loses its task.
@@ -1028,4 +1060,38 @@ fn audit_escapes_arguments() {
         journal,
         format!("nxf serve: user {uid} runs: nxf [{argument:?}]\n")
     );
+}
+
+/// A long request makes one short line in the journal, not several records.
+#[test]
+fn audit_is_one_short_line() {
+    use std::io::Read;
+
+    let fx = fixture();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let mut child = fx
+        .command(&["serve"])
+        .stdin(Stdio::from(OwnedFd::from(server.try_clone().unwrap())))
+        .stdout(Stdio::from(OwnedFd::from(server)))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let long = "x".repeat(4000);
+    let args: Vec<&str> = std::iter::repeat_n(long.as_str(), 40).collect();
+    socket::send(&mut client, &Frame::Hello(request(&args).to_json())).unwrap();
+    client.read_to_end(&mut Vec::new()).unwrap();
+    assert!(finish(&mut child).success());
+    let mut journal = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut journal)
+        .unwrap();
+    assert_eq!(journal.lines().count(), 1, "{journal}");
+    assert!(journal.len() < 2300, "{} bytes", journal.len());
+    assert_contains(&journal, "(cut, 40 arguments)");
 }

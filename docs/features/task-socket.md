@@ -43,7 +43,9 @@ Boundaries:
 - The group still writes the flake checkout and shared state. Its changes
   to the checkout can affect the next switch. See [issue #16](https://github.com/vbargl/nxf/issues/16).
 - Socket permissions control who can connect. The server logs the client's
-  kernel user ID and escaped arguments on one line.
+  kernel user ID and escaped arguments on one line of at most about
+  2 KiB, so that journald never splits it into records; a longer request
+  says how many arguments were cut.
 - The server closes a connection that has yet to send a complete request
   after ten seconds. A request can carry at most 64 arguments, with at
   most 4096 bytes per argument.
@@ -53,7 +55,9 @@ Boundaries:
   the connection. A task that stops reading stdin cannot block the relay.
 - A disconnect or relay error sends `SIGTERM` to the whole task group,
   followed by `SIGKILL` if the group is still present ten seconds later.
-  The server reaps the task before releasing the run lock.
+  The server waits until no process of the group is left, also when the
+  leader ended first or the task ended normally and left something running,
+  and only then releases the run lock.
 
 ## Acceptance scenarios
 
@@ -108,7 +112,7 @@ Rust tests in this table live in `tests/socket.rs`.
 | S20 | `fifo_lock_is_refused` | |
 
 `frames` checks the wire format. `takes_only_the_look` checks the environment
-allowlist. `audit_escapes_arguments` checks the journal entry.
+allowlist. `audit_escapes_arguments` and `audit_is_one_short_line` check the journal entry.
 `symlink_lock_is_refused` checks that the run lock cannot follow a symlink.
 `piped_input_reaches_the_task`, `input_sent_with_the_request` and
 `short_writes_keep_input` check input delivery and EOF ordering.

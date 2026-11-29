@@ -19,6 +19,10 @@ use crate::{env, state};
 const TICK: i32 = 100;
 /// How long a task has to end after the client left, before it is killed.
 const GRACE: Duration = Duration::from_secs(10);
+/// The most of the escaped arguments that the audit line shows, in bytes.
+const AUDIT_LIMIT: usize = 2048;
+/// How long a group is waited for after SIGKILL.
+const KILL_WAIT: Duration = Duration::from_secs(5);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const OUTPUT_STALL: Duration = Duration::from_secs(60);
 const OUTPUT_CAPACITY: usize = 16 * CHUNK;
@@ -218,30 +222,61 @@ fn raw(fd: &Option<OwnedFd>) -> RawFd {
     fd.as_ref().map_or(-1, AsRawFd::as_raw_fd)
 }
 
+/// The line the journal gets for a request: one line, with the arguments
+/// escaped and cut short, so that journald never splits it into records.
+fn audit(uid: u32, args: &[String]) -> String {
+    let mut shown = format!("{args:?}");
+    if shown.len() > AUDIT_LIMIT {
+        let mut end = AUDIT_LIMIT;
+        while !shown.is_char_boundary(end) {
+            end -= 1;
+        }
+        shown.truncate(end);
+        shown.push_str("... (cut, ");
+        shown.push_str(&format!("{} arguments)", args.len()));
+    }
+    format!("nxf serve: user {uid} runs: nxf {shown}\n")
+}
+
+/// Whether no process of the group is left. Only ESRCH says so.
+fn group_gone(group: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the group has a process.
+    let result = unsafe { libc::kill(group, 0) };
+    result < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Stops the task and everything it started: SIGTERM, the grace, then
+/// SIGKILL, and it returns when no process of the group is left, so that the
+/// lock is not given up while something of the run still works. While the
+/// group has a process its number cannot be taken by another group.
 fn terminate(task: &mut Task) -> Result<(), String> {
     let group = -(task.child.id() as i32);
     // SAFETY: kill takes a process group id and a signal.
     unsafe { libc::kill(group, libc::SIGTERM) };
-    let until = Instant::now() + GRACE;
     let mut reap_error = None;
-    while Instant::now() < until {
-        if let Err(err) = task.child.try_wait() {
-            reap_error = Some(err);
+    let mut wait = |until: Instant| {
+        while Instant::now() < until {
+            if let Err(err) = task.child.try_wait() {
+                reap_error = Some(err);
+            }
+            if group_gone(group) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        // SAFETY: signal 0 only asks whether the group has a process.
-        if unsafe { libc::kill(group, 0) } < 0
-            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    if Instant::now() >= until {
+        false
+    };
+    let mut gone = wait(Instant::now() + GRACE);
+    if !gone {
         // SAFETY: as above.
         unsafe { libc::kill(group, libc::SIGKILL) };
+        gone = wait(Instant::now() + KILL_WAIT);
     }
-    task.child
-        .wait()
+    let ended = task.child.wait();
+    if !gone {
+        return Err("The task and what it started could not be stopped".to_string());
+    }
+    ended
         .err()
         .or(reap_error)
         .map_or(Ok(()), |err| Err(format!("cannot reap the task: {err}")))
@@ -449,7 +484,7 @@ pub fn run(commands: &[String]) -> Result<bool, String> {
         }
     };
     let uid = peer(&socket)?;
-    let audit = format!("nxf serve: user {uid} runs: nxf {:?}\n", request.args);
+    let audit = audit(uid, &request.args);
     let _ = io::stderr().write_all(audit.as_bytes());
     let mut task = match start(&request) {
         Ok(task) => task,
@@ -459,7 +494,9 @@ pub fn run(commands: &[String]) -> Result<bool, String> {
         }
     };
     match relay(&mut socket, &mut decoder, &mut task) {
-        Ok(()) => Ok(true),
+        // A task that left something running does not keep it past the lock.
+        Ok(()) if group_gone(-(task.child.id() as i32)) => Ok(true),
+        Ok(()) => terminate(&mut task).map(|()| true),
         Err(why) => match terminate(&mut task) {
             Ok(()) => Err(why),
             Err(cleanup) => Err(format!("{why}\n{cleanup}")),
