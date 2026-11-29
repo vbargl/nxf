@@ -73,8 +73,10 @@ Boundaries:
 - Only the latest results are kept: each run replaces `update.json`.
 - `nxf status` is the only way the results reach people. nxf sends no
   notification.
-- nxf holds no lock between its processes. Nothing keeps a task run by hand
-  and the automatic update apart when both run on one machine.
+- A task run by hand goes through the [socket](task-socket.md) and holds the
+  lock of the one run at a time. The automatic update that finds it held
+  reports `update` `skipped` with `another run is going on`. A task run where
+  it is typed, with `NXF_SOCKET` empty, holds no lock.
 - A run that is ended after its switch and before its health checks ended,
   by its timeout, a stop or a loss of power, leaves that system unchecked.
   The next run finds the checkout running, so it does not switch and does

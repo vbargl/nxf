@@ -144,14 +144,26 @@ pkgs.runCommand "nxf-module-check"
     };
     rootHome = root.users.users.nxf.home;
     rootCreateHome = builtins.toJSON root.users.users.nxf.createHome;
+    # Only the user nxf has sudo, and the group has none.
     rootSudo = builtins.toJSON (
       builtins.any (
-        rule: rule.groups == [ "nxf" ] && (builtins.head rule.commands).options == [ "NOPASSWD" ]
+        rule: rule.users == [ "nxf" ] && (builtins.head rule.commands).options == [ "NOPASSWD" ]
       ) root.security.sudo.extraRules
     );
     commandSudo = builtins.toJSON (
-      builtins.any (rule: rule.groups == [ "nxf" ]) command.security.sudo.extraRules
+      builtins.any (rule: rule.users == [ "nxf" ]) command.security.sudo.extraRules
     );
+    groupSudo = builtins.toJSON (
+      builtins.any (rule: rule ? groups && builtins.elem "nxf" rule.groups) (
+        root.security.sudo.extraRules ++ command.security.sudo.extraRules
+      )
+    );
+    # The socket and the unit of each connection, for the machine with only the command too.
+    rootSocket = unit root "nxf.socket";
+    commandSocket = unit command "nxf.socket";
+    rootTask = unit root "nxf@.service";
+    commandTask = unit command "nxf@.service";
+    plainTask = unit plain "nxf@.service";
     rootRefusals = refusals root;
     plainRefusals = refusals plain;
     commandRefusals = refusals command;
@@ -164,10 +176,10 @@ pkgs.runCommand "nxf-module-check"
     storeNixConfigRefusals = refusals storeNixConfig;
     pathNixConfigRefusals = refusals pathNixConfig;
     sudoRsRule = builtins.toJSON (
-      builtins.any (rule: rule.groups == [ "nxf" ]) withSudoRs.security.sudo-rs.extraRules
+      builtins.any (rule: rule.users == [ "nxf" ]) withSudoRs.security.sudo-rs.extraRules
     );
     sudoDisabledRule = builtins.toJSON (
-      builtins.any (rule: rule.groups == [ "nxf" ]) withSudoRs.security.sudo.extraRules
+      builtins.any (rule: rule.users == [ "nxf" ]) withSudoRs.security.sudo.extraRules
     );
     durationsAccepted = builtins.toJSON (
       accepts (autoUpdateWith {
@@ -197,6 +209,11 @@ pkgs.runCommand "nxf-module-check"
       "rootTimer"
       "plainService"
       "plainTimer"
+      "rootSocket"
+      "commandSocket"
+      "rootTask"
+      "commandTask"
+      "plainTask"
       "permissions"
       "plainPermissions"
       "permissionsUnit"
@@ -255,6 +272,35 @@ pkgs.runCommand "nxf-module-check"
     test "$plainStrategies" = '{"inputs":{},"strategy":"report"}'
     test "$rootSudo" = true
     test "$commandSudo" = true
+    test "$groupSudo" = false
+
+    # A task a person starts runs as the user nxf, through the socket that only the group reaches.
+    for socket in "$rootSocketPath" "$commandSocketPath"; do
+      has "$socket" 'ListenStream=/run/nxf/nxf.sock'
+      has "$socket" 'Accept=true'
+      has "$socket" 'SocketMode=0660'
+      has "$socket" 'SocketGroup=nxf'
+    done
+    for task in "$rootTaskPath" "$commandTaskPath" "$plainTaskPath"; do
+      has "$task" 'User=nxf'
+      has "$task" 'Group=nxf'
+      has "$task" 'UMask=0002'
+      has "$task" 'StandardInput=socket'
+      has "$task" 'StandardOutput=socket'
+      has "$task" 'bin/nxf serve'
+      has "$task" 'CacheDirectory=nxf'
+      has "$task" 'X-StopOnRemoval=false'
+      has "$task" 'X-RestartIfChanged=false'
+      has "$task" '"HOME=/var/cache/nxf"'
+    done
+    # The environment is that of the timer's unit: a task is the same by hand and by the timer.
+    for variable in 'NXF_FLAKE=/etc/nixos' 'NXF_STATE=/var/lib/nxf' 'GIT_COMMITTER_NAME=nxf' \
+      'GIT_CONFIG_VALUE_0=store --file=/run/secrets/git-credentials' \
+      'NIX_CONFIG=!include /run/secrets/nix.conf' 'GIT_TERMINAL_PROMPT=0' 'NXF_HOOK_TIMEOUT=30'; do
+      has "$rootTaskPath" "\"$variable\""
+      has "$rootServicePath" "\"$variable\""
+    done
+    has "$plainTaskPath" '"NXF_FLAKE=/srv/machine"'
     has "$tmpfilesPath" 'd /var/lib/nxf 2775 nxf nxf -'
     has "$tmpfilesPath" 'd /var/lib/nxf/systems 2775 nxf nxf -'
     has "$permissionsUnitPath" 'Type=oneshot'
@@ -297,13 +343,13 @@ pkgs.runCommand "nxf-module-check"
     test "$commandRefusals" = '[]'
     test "$sudoRsRefusals" = '[]'
     test "$disabledRefusals" = '[]'
-    test "$noSudoRefusals" = '["services.nxf needs sudo: the group nxf switches the system with it. Set security.sudo.enable or security.sudo-rs.enable to true."]'
+    test "$noSudoRefusals" = '["services.nxf needs sudo: the user nxf switches the system with it. Set security.sudo.enable or security.sudo-rs.enable to true."]'
     test "$noFlakeRefusals" = '["services.nxf.autoUpdate.enable needs services.nxf.flake: set it to the directory of the machine flake, such as \"/etc/nixos\"."]'
     test "$storeTokenRefusals" = '["services.nxf.autoUpdate.git.credentialsFile is in the Nix store, where everyone can read the tokens: set it to a path outside the store, such as \"/run/secrets/nxf-git-credentials\"."]'
     test "$pathTokenRefusals" = '["services.nxf.autoUpdate.git.credentialsFile is a Nix path, which Nix copies into the store, where everyone can read the tokens: give it as a string, such as \"/run/secrets/nxf-git-credentials\"."]'
     test "$storeNixConfigRefusals" = '["services.nxf.autoUpdate.nixConfigFile is in the Nix store, where everyone can read the tokens: set it to a path outside the store, such as \"/run/secrets/nxf-nix.conf\"."]'
     test "$pathNixConfigRefusals" = '["services.nxf.autoUpdate.nixConfigFile is a Nix path, which Nix copies into the store, where everyone can read the tokens: give it as a string, such as \"/run/secrets/nxf-nix.conf\"."]'
-    # The rule for the group goes to the sudo that is enabled.
+    # The rule for the user goes to the sudo that is enabled.
     test "$sudoRsRule" = true
     test "$sudoDisabledRule" = false
     # Every duration is a number of seconds.

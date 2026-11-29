@@ -25,7 +25,8 @@ const GIT_ENV: [(&str, &str); 6] = [
 /// The variables that src/ reads, apart from HOME and PATH, which the fixture
 /// sets, and USER and TMPDIR, which nxf gets from the caller. The caller's
 /// values of these are removed before the fixture's own are set.
-const INHERITED: [&str; 24] = [
+const INHERITED: [&str; 25] = [
+    "NXF_SOCKET",
     "NXF_BOOTED",
     "NXF_HOOKS_DIR",
     "NXF_HOOK_TIMEOUT",
@@ -179,6 +180,12 @@ impl Drop for Fixture {
 /// - `NXF_TEST_BUILD`: the system it links; a path that does not exist otherwise.
 /// - `NXF_TEST_NH_STDOUT`, `NXF_TEST_NH_STDERR`: what it prints first.
 /// - `NXF_TEST_NH_WAIT`: a file it then waits for, for 30 s at most.
+/// - `NXF_TEST_NH_ENV`: a file it writes its environment to.
+/// - `NXF_TEST_NH_PIDS`: a file with its pid and its child’s pid. The child writes `<path>.term` on SIGTERM.
+/// - `NXF_TEST_NH_STUBBORN`: with it, that child ignores SIGTERM and has to be killed.
+/// - `NXF_TEST_NH_STDIN`: a file it copies the standard input of the nxf that started it to, until its end.
+/// - `NXF_TEST_NH_TTY`: a path; to `<path>.start` it writes the size of its terminal, then reads
+///   five characters from the terminal, with no end of line needed, into `<path>.typed`, then the size again into `<path>.end`.
 /// - `NXF_TEST_NH_STATUS`: the status every call ends with.
 /// - `NXF_TEST_NH_FAIL_ACTION`: the action, such as `switch`, that ends with 3.
 pub fn fixture() -> Fixture {
@@ -223,6 +230,22 @@ pub fn fixture() -> Fixture {
 echo "$* @ $(git -C '{checkout}' rev-parse --short HEAD)" >> '{log}'
 [[ -z ${{NXF_TEST_NH_STDOUT:-}} ]] || printf '%s\n' "$NXF_TEST_NH_STDOUT"
 [[ -z ${{NXF_TEST_NH_STDERR:-}} ]] || printf '%s\n' "$NXF_TEST_NH_STDERR" >&2
+[[ -z ${{NXF_TEST_NH_ENV:-}} ]] || env > "$NXF_TEST_NH_ENV"
+if [[ -n ${{NXF_TEST_NH_PIDS:-}} ]]; then
+    (
+        if [[ -n ${{NXF_TEST_NH_STUBBORN:-}} ]]; then trap '' TERM; else trap 'echo TERM > "$NXF_TEST_NH_PIDS.term"; exit' TERM; fi
+        echo "$$ $BASHPID" > "$NXF_TEST_NH_PIDS"
+        sleep 300 &
+        wait
+    ) &
+fi
+[[ -z ${{NXF_TEST_NH_STDIN:-}} ]] || cat "/proc/$PPID/fd/0" > "$NXF_TEST_NH_STDIN"
+if [[ -n ${{NXF_TEST_NH_TTY:-}} ]]; then
+    stty size < /dev/tty > "$NXF_TEST_NH_TTY.start"
+    IFS= read -r -n 5 typed < /dev/tty
+    printf '%s' "$typed" > "$NXF_TEST_NH_TTY.typed"
+    stty size < /dev/tty > "$NXF_TEST_NH_TTY.end"
+fi
 if [[ -n ${{NXF_TEST_NH_WAIT:-}} ]]; then
     for _ in $(seq 3000); do [[ -e $NXF_TEST_NH_WAIT ]] && break; sleep 0.01; done
 fi
@@ -267,6 +290,8 @@ ln -sfn "${{NXF_TEST_BUILD:-{root}/system}}" "${{@: -1}}"
         ),
         ("NXF_HOOKS_DIR", dir.join("no-hooks").display().to_string()),
         ("NO_COLOR", "1".to_string()),
+        // Empty: tasks run here, also on a machine that has the socket of the module.
+        ("NXF_SOCKET", String::new()),
         ("HOME", home.display().to_string()),
         ("XDG_CACHE_HOME", home.join(".cache").display().to_string()),
         (

@@ -324,10 +324,12 @@ The flake provides the package and a NixOS module:
 
 `services.nxf.enable` installs the command and sets `NXF_FLAKE` to
 `services.nxf.flake` (default `/etc/nixos`). It also creates the user and the
-group `nxf`, lets the group use sudo without a password (the rule goes to
-`security.sudo` or to `security.sudo-rs`, whichever is enabled), creates
-`/var/lib/nxf`, hands the flake directory and that state over to the user and
-the group, and makes Git trust the flake directory for every user; see
+group `nxf`, gives passwordless sudo exclusively to the user `nxf` (through
+`security.sudo` or `security.sudo-rs`, whichever is enabled), opens the
+socket `/run/nxf/nxf.sock` for the group, through which tasks
+run as the user `nxf`, creates `/var/lib/nxf`, hands the flake directory and
+that state over to the user and the group, and makes Git trust the flake
+directory for every user; see
 [Who runs it, and who may work with it](#who-runs-it-and-who-may-work-with-it).
 `services.nxf.autoUpdate.enable` does the same and adds the timer. The module
 refuses, when the configuration is evaluated, a machine without sudo, an empty
@@ -840,18 +842,43 @@ per-user.
 
 ### Who runs it, and who may work with it
 
-The update runs as the system user `nxf`, not as root, and commits with the
-identity of `git.identity`. Only the switch needs root, and nh gets it with
-sudo. The module therefore lets the group `nxf` use sudo without a password:
-an unattended run cannot answer a prompt.
+Every task runs as the system user `nxf`, not as root, whoever starts it, and
+commits with the identity of `git.identity`. Only the switch needs root, and
+nh gets it with sudo. The module therefore lets the user `nxf`, and nobody
+else, use sudo without a password: an unattended run cannot answer a prompt.
+The group `nxf` has no sudo.
 
 That user is the owner of the process and no person: it has no home. What
 the update needs to reach private inputs is given to it by path, see below.
 What Nix keeps between runs, the clones of Git inputs and what it remembers
 of earlier fetches and evaluations, is in `/var/cache/nxf` and can be deleted
-at any time; the inputs themselves are in the Nix store. A member of the
-group who runs a task by hand does so under their own account, with their
-own access to the inputs and Nix's cache in their own home.
+at any time; the inputs themselves are in the Nix store.
+
+A task that a person starts, `nxf update`, `nxf build`, `nxf switch` or
+another, is not run by that person. On a machine with the module, `nxf` hands
+it to the socket `/run/nxf/nxf.sock` and shows what comes back: the output, as
+at the terminal when there is one, the keys that are typed, and the exit
+status. The task runs in the unit `nxf@.service` with the environment of the
+timer's unit: the same user, home, cache, flake, state, credentials, SSH
+configuration and Git identity. So a task gives the same result whether a
+member of the group, root, a script or the timer starts it, and the same
+result as the first run of the timer. Nothing of the caller's environment
+takes part, except `TERM`, `NO_COLOR`, `CLICOLOR` and `CLICOLOR_FORCE`, which
+only change how the output looks, and the size of the terminal. Only tasks
+are served: a command such as `hold`, `install` or `rollout` is not run for
+whoever reaches the socket, and runs where it is typed.
+
+Only root and the members of the group `nxf` can reach the socket; for anyone
+else the task is refused with `cannot reach /run/nxf/nxf.sock` and is not
+run under their own account instead. One task runs at a time on a machine:
+a second one is refused with `Another run is going on`, and an automatic update
+that finds a task running reports `skipped`. A client that goes away, for
+example with Ctrl-C, stops its task. A task that only prints what it would do
+(`--dry-run`) and the help run where they are typed.
+
+`nxf` finds the socket at that place by itself. `NXF_SOCKET` names another
+socket, and an empty `NXF_SOCKET` runs the tasks where they are typed, as on
+a machine without the module.
 
 The user `nxf` owns the flake directory and the state in `/var/lib/nxf`, and
 the group `nxf` may write them. The module creates both. Whoever else is in
@@ -861,10 +888,10 @@ the group can work with nxf, with no other setting:
 users.users.alice.extraGroups = [ "nxf" ];
 ```
 
-A member runs `update`, `build`, `switch` and the other tasks on the checkout
-with their own Git identity, and holds or releases updates. The group is
-trusted like root: what its members write is what the switch activates, and
-sudo asks them for no password.
+A member runs the tasks through the socket, and holds or releases updates. A
+member can also write the flake, and what is written there is what the next
+switch activates: the group is trusted with the configuration of the machine,
+although it has no sudo.
 
 The module hands over only what nxf changes: the directory, `flake.lock`, the
 `.git` repository, which it sets to `core.sharedRepository = group`, and the
@@ -920,6 +947,7 @@ journalctl -u nxf-auto-update.service
 sudo systemctl start nxf-auto-update.service   # update now
 sudo systemctl stop nxf-auto-update.timer      # hold until the next boot or activation
 nxf status                                     # the latest outcome
+journalctl -u 'nxf@*'                          # who ran which task by hand
 ```
 
 ## Development

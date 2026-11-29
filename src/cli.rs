@@ -7,8 +7,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::results::{Outcome, Refusal};
 use crate::{
-    auto_update, doctor, env, flake, fleet, hold, hosts, init, install, output, results, rollout,
-    state, status, tasks,
+    auto_update, doctor, env, flake, fleet, forward, hold, hosts, init, install, output, results,
+    rollout, serve, state, status, tasks,
 };
 
 /// Manage the machine's flake: NXF_FLAKE, or /etc/nixos.
@@ -178,6 +178,9 @@ enum Cmd {
         #[arg(long)]
         state: Option<PathBuf>,
     },
+    /// Run the task of one connection of the socket; systemd starts it as the user nxf.
+    #[command(hide = true)]
+    Serve,
 }
 
 /// The names of the commands in the order they are declared, without `help`.
@@ -235,7 +238,17 @@ fn refuse(error: clap::Error, json: bool) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Runs the tasks on the command line: by the server of the socket when the
+/// machine has one, so that they are the same for whoever runs them, and here
+/// when it has none or the tasks only print what they would do.
 fn run_tasks(args: RunArgs) -> ExitCode {
+    if let Some(socket) = forward::socket().filter(|_| !args.dry_run && !args.words.is_empty()) {
+        let given: Vec<String> = std::env::args().skip(1).collect();
+        return match forward::run(&socket, &given) {
+            Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+            Err(error) => fail(&error, args.json),
+        };
+    }
     if args.words.is_empty() {
         let mut help = Cli::command().after_help(task_list());
         let _ = help.print_help();
@@ -405,6 +418,7 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             Ok(true)
         }
         Cmd::AutoUpdate { state } => auto_update::run(&state.unwrap_or_else(state::updater_dir)),
+        Cmd::Serve => serve::run(&commands()),
     }
 }
 
@@ -429,9 +443,11 @@ impl Cmd {
                 init::directory(dir.as_deref()).is_ok_and(|dir| dir == flake::location().dir)
             }
             Cmd::AutoUpdate { .. } => true,
-            Cmd::Install { .. } | Cmd::Rollout { .. } | Cmd::Hold { .. } | Cmd::Release { .. } => {
-                false
-            }
+            Cmd::Serve
+            | Cmd::Install { .. }
+            | Cmd::Rollout { .. }
+            | Cmd::Hold { .. }
+            | Cmd::Release { .. } => false,
         }
     }
 }

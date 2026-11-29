@@ -63,6 +63,9 @@ change them here first.
 | `src/tasks.rs` | The task table, and planning and running tasks |
 | `src/results.rs` | What nxf says to programs with `--json`, and reads back: a task's outcome, a refusal, the machines of a rollout, an installation |
 | `src/auto_update.rs` | The unattended run: which task comes next, verifying its switch, and saving the results |
+| `src/socket.rs` | The talk between a client and `nxf serve`: frames, the decoder and the request |
+| `src/serve.rs` | `nxf serve`: the server of one connection, which runs a task as the user `nxf` with a terminal or pipes |
+| `src/forward.rs` | The client: finds the socket, hands a task on and relays the terminal |
 | `src/health.rs` | Running the configuration's health checks until they pass or time runs out |
 | `src/strategy.rs` | How the automatic update treats each input: `off`, `flag` or `report`, read from the configuration in the checkout |
 | `src/hold.rs` | The hold on automatic updates |
@@ -89,6 +92,7 @@ change them here first.
 | `nix/module.nix` | The NixOS module |
 | `nix/module-check.nix` | The check that evaluates the module |
 | `nix/shared-records-check.nix` | The NixOS VM test of the shared build records: users of the group, a user outside it, root |
+| `nix/task-socket-check.nix` | The NixOS VM test of the socket: a member of the group and root get the same result, a user outside the group is refused, the group has no sudo |
 | `nix/init-module.nix` | The generator of `nix/nxf.nix` from the options of the module |
 | `nix/nxf.nix` | The module file `nxf init` writes; generated, renew it with `just generate` |
 
@@ -106,7 +110,8 @@ change them here first.
 - Every variable of the environment that nxf reads is named in `env.rs` and read through it.
   Every child process is started through `process.rs`, and every call of ssh
   is made through `ssh.rs`. Only `rollout::upload`, which pipes the output of
-  `tar` into `ssh`, starts its processes itself. A new variable, command or
+  `tar` into `ssh`, and `serve::start`, which gives its task a terminal and a
+  process group of its own, start their processes themselves. A new variable, command or
   program is one edit there, and not a copy of what another module does.
 - A failure of a program has the shape `<program> exited with status N.` with
   the last eight lines the program said beneath it; an outcome prints those
@@ -143,7 +148,7 @@ change them here first.
 ## Commands and tasks
 
 - `status`, `doctor`, `version`, `init`, `install`, `rollout`, `hold`,
-  `release` and `auto-update` are commands: the variants of `Cmd` in
+  `release`, `auto-update` and the hidden `serve` are commands: the variants of `Cmd` in
   `src/cli.rs`, which clap lists with `help`. A new command is a variant, an
   arm of `run_command` and an arm of `Cmd::on_checkout`; nothing else names
   it. A command is recognised only as the first word, so `nxf test status`
@@ -244,6 +249,7 @@ change them here first.
   | --- | --- | --- |
   | `NXF_FLAKE` | `/etc/nixos` | The checkout of the machine flake |
   | `NXF_STATE` | `$XDG_STATE_HOME/nxf`, then `~/.local/state/nxf` | The per-user state |
+  | `NXF_SOCKET` | `/run/nxf/nxf.sock` when it exists | The socket that runs tasks. Set it to empty to run tasks locally. |
   | `NXF_HOOK_TIMEOUT` | 60 | Seconds each hook has to end; the module sets it from `hooks.timeout` |
   | `NXF_SSH_CONNECT_TIMEOUT` | 10 | Seconds ssh has to connect to a machine |
   | `NXF_SSH_TIMEOUT` | 120 | Seconds a machine has to answer a command with `--config` |

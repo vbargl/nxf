@@ -70,11 +70,11 @@
     # Seconds the `hooks.check` and the `hooks.failure` each have to end.
     # hooks.timeout = 60;
 
-    # The identity of the lockfile commits of the automatic update. The
+    # The identity of the lockfile commits of every task, by the timer
+    # and by hand: tasks run as the user `nxf`, whoever starts them. The
     # e-mail is empty by default: the commits stay on the machine and
     # nobody writes to their author. With null, Git's own configuration
-    # decides. The commits that members of the group make by hand carry
-    # their own identity.
+    # decides.
     # git.identity = { name = "nxf"; email = ""; };
 
     # A file in the format of git-credential-store, one

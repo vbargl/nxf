@@ -8,6 +8,8 @@ use std::time::Duration;
 pub const FLAKE: &str = "NXF_FLAKE";
 /// Setting: the per-user state; `$XDG_STATE_HOME/nxf`, then `~/.local/state/nxf`.
 pub const STATE: &str = "NXF_STATE";
+/// Setting: the socket of `nxf serve`, which runs tasks as the user `nxf`; `/run/nxf/nxf.sock` when it exists. Empty: tasks run here.
+pub const SOCKET: &str = "NXF_SOCKET";
 /// Setting: the seconds each hook has to end; 60.
 pub const HOOK_TIMEOUT: &str = "NXF_HOOK_TIMEOUT";
 /// Setting: the seconds ssh has to connect to a machine; 10.

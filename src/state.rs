@@ -23,6 +23,8 @@ const SOURCES: &str = "sources";
 const KEPT: &str = "kept";
 /// The file of the hold on automatic updates, in the updater's state.
 const HOLD: &str = "hold.json";
+/// The file whose lock says that a run is going on, in the updater's state.
+const RUN: &str = "run.lock";
 /// The marker of the last update summary that this user has read.
 const READ: &str = "update-read";
 /// The directory of the marks of the sources that failed their health check.
@@ -115,6 +117,40 @@ pub fn result_link() -> PathBuf {
 /// The file of the hold on automatic updates.
 pub fn hold_file() -> PathBuf {
     updater_dir().join(HOLD)
+}
+
+/// Takes the lock of the one run at a time: the automatic update and every
+/// task that `nxf serve` starts. None when another run holds it. The lock is
+/// kept while the file lives, and the system drops it when the process ends.
+pub fn run_lock() -> Result<Option<std::fs::File>, String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = updater_dir();
+    let file = dir.join(RUN);
+    let opened = std::fs::create_dir_all(&dir).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .write(true)
+            .open(&file)
+    });
+    let lock = opened.map_err(|err| format!("cannot open {}: {err}", file.display()))?;
+    let metadata = lock
+        .metadata()
+        .map_err(|err| format!("cannot inspect {}: {err}", file.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{} is not a regular file", file.display()));
+    }
+    // SAFETY: flock takes a file descriptor that lives through the call.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(lock));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() == std::io::ErrorKind::WouldBlock {
+        return Ok(None);
+    }
+    Err(format!("cannot lock {}: {err}", file.display()))
 }
 
 /// The marker of the last update summary that this user has read.
