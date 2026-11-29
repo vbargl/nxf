@@ -909,7 +909,7 @@ fn oversized_input_keeps_output_flowing() {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     let exit = loop {
-        decoder.feed(&mut stream).unwrap();
+        let closed = decoder.feed(&mut stream).unwrap();
         let mut found = None;
         while let Some(frame) = decoder.frame().unwrap() {
             if let Frame::Exit(code) = frame {
@@ -919,6 +919,7 @@ fn oversized_input_keeps_output_flowing() {
         if let Some(code) = found {
             break code;
         }
+        assert!(!closed, "the server closed without an exit status");
     };
     assert_eq!(exit, 0);
 }
