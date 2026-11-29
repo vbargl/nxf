@@ -57,7 +57,8 @@ Boundaries:
   followed by `SIGKILL` if the group is still present ten seconds later.
   The server waits until no process of the group is left, also when the
   leader ended first or the task ended normally and left something running,
-  and only then releases the run lock.
+  and only then releases the run lock. A process that cannot be killed yet
+  keeps the lock, and the server says so in the journal.
 
 ## Acceptance scenarios
 

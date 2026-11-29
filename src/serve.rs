@@ -21,7 +21,7 @@ const TICK: i32 = 100;
 const GRACE: Duration = Duration::from_secs(10);
 /// The most of the escaped arguments that the audit line shows, in bytes.
 const AUDIT_LIMIT: usize = 2048;
-/// How long a group is waited for after SIGKILL.
+/// How long a group is waited for after each SIGKILL.
 const KILL_WAIT: Duration = Duration::from_secs(5);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const OUTPUT_STALL: Duration = Duration::from_secs(60);
@@ -267,15 +267,20 @@ fn terminate(task: &mut Task) -> Result<(), String> {
         false
     };
     let mut gone = wait(Instant::now() + GRACE);
-    if !gone {
+    let mut warned = false;
+    // A process that cannot be killed yet, such as one in the middle of
+    // kernel I/O, keeps the lock: no other run starts while something of this
+    // one is still there.
+    while !gone {
         // SAFETY: as above.
         unsafe { libc::kill(group, libc::SIGKILL) };
         gone = wait(Instant::now() + KILL_WAIT);
+        if !gone && !warned {
+            warned = true;
+            eprintln!("nxf serve: the task cannot be stopped yet, the run lock is kept");
+        }
     }
     let ended = task.child.wait();
-    if !gone {
-        return Err("The task and what it started could not be stopped".to_string());
-    }
     ended
         .err()
         .or(reap_error)
