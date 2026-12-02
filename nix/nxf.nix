@@ -77,6 +77,18 @@
     # decides.
     # git.identity = { name = "nxf"; email = ""; };
 
+    # Git settings of every task, by the timer and by hand, and so of every
+    # Git input that Nix fetches for them: `section.key` or
+    # `section.subsection.key`, as `git config` names them. A list gives a
+    # key several values. Not together with `configFile`.
+    # git.config = { };
+
+    # A Git configuration file for every task, read as `include.path`: a
+    # file committed beside the flake, or one outside the store. The user
+    # `nxf` must be able to read it. Not together with `config`; put
+    # tokens in `credentialsFile`, not here.
+    # git.configFile = null;
+
     # A file in the format of git-credential-store, one
     # `https://user:token@host` line per host, for inputs fetched with Git
     # over HTTPS. It may be anywhere outside the Nix store; the user

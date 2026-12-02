@@ -685,6 +685,8 @@ records stay in `/var/lib/nxf`, and `nxf status` reads the results from
 | `hooks.failure` | none | Script that runs after a failed update, or an input to report |
 | `hooks.timeout` | `60` | Seconds each of the two hooks has to end; the module sets `NXF_HOOK_TIMEOUT` from it, which is 60 when nothing sets it |
 | `git.identity` | `nxf`, no e-mail | Identity of the lockfile commits of the update |
+| `git.config` | none | Git settings of every task, such as credential helpers |
+| `git.configFile` | none | The same as a Git configuration file (`include.path`) |
 | `git.credentialsFile` | none | Tokens for Git inputs over HTTPS |
 | `nixConfigFile` | none | nix.conf fragment with tokens for other fetchers |
 
@@ -918,6 +920,18 @@ line for each server:
 
 ```
 https://machine:TOKEN@git.example.org
+```
+
+Anything else Git needs for the update, such as a credential helper for one
+host or a URL rewrite, goes in `git.config`, or in a file named by
+`git.configFile` (for example one committed beside the flake), not both.
+These settings come before `git.credentialsFile`, so a helper named for a host
+answers first:
+
+```nix
+services.nxf.autoUpdate.git.config = {
+  "credential.https://git.example.org.helper" = "/run/current-system/sw/bin/my-helper";
+};
 ```
 
 `github:`, `gitlab:` and tarball inputs are fetched by Nix itself. Give their

@@ -118,6 +118,25 @@ let
   pathToken = system (autoUpdateWith {
     git.credentialsFile = /. + "/run/secrets/git-credentials";
   });
+  # The machine's own Git settings come before the credentials file.
+  gitSettings = system (autoUpdateWith {
+    git.config = {
+      "credential.https://git.example.org.helper" = "/run/helper forgejo";
+      "credential.https://git.example.org.useHttpPath" = true;
+      "url.ssh://git@git.example.org/.insteadOf" = [
+        "https://git.example.org/a/"
+        "https://git.example.org/b/"
+      ];
+    };
+    git.credentialsFile = "/run/secrets/git-credentials";
+  });
+  gitConfigFile = system (autoUpdateWith {
+    git.configFile = "/etc/nixos/git.config";
+  });
+  gitBoth = system (autoUpdateWith {
+    git.config."core.askPass" = "";
+    git.configFile = "/etc/nixos/git.config";
+  });
 in
 pkgs.runCommand "nxf-module-check"
   {
@@ -175,6 +194,10 @@ pkgs.runCommand "nxf-module-check"
     pathTokenRefusals = refusals pathToken;
     storeNixConfigRefusals = refusals storeNixConfig;
     pathNixConfigRefusals = refusals pathNixConfig;
+    gitSettingsService = unit gitSettings "nxf-auto-update.service";
+    gitSettingsTask = unit gitSettings "nxf@.service";
+    gitConfigFileService = unit gitConfigFile "nxf-auto-update.service";
+    gitBothRefusals = refusals gitBoth;
     sudoRsRule = builtins.toJSON (
       builtins.any (rule: rule.users == [ "nxf" ]) withSudoRs.security.sudo-rs.extraRules
     );
@@ -205,6 +228,9 @@ pkgs.runCommand "nxf-module-check"
     plainEtc = builtins.concatStringsSep " " (builtins.attrNames plain.environment.etc);
     passAsFile = [
       "healthSettings"
+      "gitSettingsService"
+      "gitSettingsTask"
+      "gitConfigFileService"
       "rootService"
       "rootTimer"
       "plainService"
@@ -348,6 +374,21 @@ pkgs.runCommand "nxf-module-check"
     test "$storeTokenRefusals" = '["services.nxf.autoUpdate.git.credentialsFile is in the Nix store, where everyone can read the tokens: set it to a path outside the store, such as \"/run/secrets/nxf-git-credentials\"."]'
     test "$pathTokenRefusals" = '["services.nxf.autoUpdate.git.credentialsFile is a Nix path, which Nix copies into the store, where everyone can read the tokens: give it as a string, such as \"/run/secrets/nxf-git-credentials\"."]'
     test "$storeNixConfigRefusals" = '["services.nxf.autoUpdate.nixConfigFile is in the Nix store, where everyone can read the tokens: set it to a path outside the store, such as \"/run/secrets/nxf-nix.conf\"."]'
+    test "$gitBothRefusals" = '["services.nxf.autoUpdate.git.config and git.configFile are both set: give the settings in one of them."]'
+    # Each setting is one numbered variable, a list one per value, the credentials file last.
+    for service in "$gitSettingsServicePath" "$gitSettingsTaskPath"; do
+      has "$service" '"GIT_CONFIG_COUNT=5"'
+      has "$service" '"GIT_CONFIG_VALUE_4=store --file=/run/secrets/git-credentials"'
+      has "$service" '=credential.https://git.example.org.helper"'
+      has "$service" '=/run/helper forgejo"'
+      has "$service" '=credential.https://git.example.org.useHttpPath"'
+      has "$service" '=true"'
+      has "$service" '=https://git.example.org/a/"'
+      has "$service" '=https://git.example.org/b/"'
+    done
+    has "$gitConfigFileServicePath" '"GIT_CONFIG_COUNT=1"'
+    has "$gitConfigFileServicePath" '"GIT_CONFIG_KEY_0=include.path"'
+    has "$gitConfigFileServicePath" '"GIT_CONFIG_VALUE_0=/etc/nixos/git.config"'
     test "$pathNixConfigRefusals" = '["services.nxf.autoUpdate.nixConfigFile is a Nix path, which Nix copies into the store, where everyone can read the tokens: give it as a string, such as \"/run/secrets/nxf-nix.conf\"."]'
     # The rule for the user goes to the sudo that is enabled.
     test "$sudoRsRule" = true

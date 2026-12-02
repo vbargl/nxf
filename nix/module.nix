@@ -24,10 +24,26 @@ let
     "report"
   ];
 
-  gitConfig = lib.optional (auto.git.credentialsFile != null) {
-    key = "credential.helper";
-    value = "store --file=${auto.git.credentialsFile}";
-  };
+  # The machine's own settings first, so that its credential helpers answer
+  # before the credentials file for the hosts they name.
+  gitConfig =
+    lib.optional (auto.git.configFile != null) {
+      key = "include.path";
+      value = toString auto.git.configFile;
+    }
+    ++ lib.concatLists (
+      lib.mapAttrsToList (
+        key: value:
+        map (v: {
+          inherit key;
+          value = if builtins.isBool v then lib.boolToString v else toString v;
+        }) (lib.toList value)
+      ) auto.git.config
+    )
+    ++ lib.optional (auto.git.credentialsFile != null) {
+      key = "credential.helper";
+      value = "store --file=${auto.git.credentialsFile}";
+    };
 
   # Only the user nxf has sudo, for the switch; the group only reaches the socket.
   sudoRules = [
@@ -326,6 +342,42 @@ in
           '';
         };
 
+        config = lib.mkOption {
+          type = lib.types.attrsOf (
+            lib.types.oneOf [
+              lib.types.str
+              lib.types.bool
+              lib.types.int
+              (lib.types.listOf lib.types.str)
+            ]
+          );
+          default = { };
+          example = lib.literalExpression ''
+            {
+              "credential.https://git.example.org.helper" = "/run/current-system/sw/bin/my-helper";
+              "url.ssh://git@git.example.org/.insteadOf" = "https://git.example.org/";
+            }
+          '';
+          description = ''
+            Git settings of every task, by the timer and by hand, and so of every
+            Git input that Nix fetches for them: `section.key` or
+            `section.subsection.key`, as `git config` names them. A list gives a
+            key several values. Not together with `configFile`.
+          '';
+        };
+
+        configFile = lib.mkOption {
+          type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
+          default = null;
+          example = lib.literalExpression "./git.config";
+          description = ''
+            A Git configuration file for every task, read as `include.path`: a
+            file committed beside the flake, or one outside the store. The user
+            `nxf` must be able to read it. Not together with `config`; put
+            tokens in `credentialsFile`, not here.
+          '';
+        };
+
         credentialsFile = lib.mkOption {
           type = lib.types.nullOr lib.types.path;
           default = null;
@@ -476,6 +528,12 @@ in
         {
           assertion = cfg.flake != "";
           message = "services.nxf.autoUpdate.enable needs services.nxf.flake: set it to the directory of the machine flake, such as \"/etc/nixos\".";
+        }
+      ]
+      ++ [
+        {
+          assertion = auto.git.config == { } || auto.git.configFile == null;
+          message = "services.nxf.autoUpdate.git.config and git.configFile are both set: give the settings in one of them.";
         }
       ]
       ++ secretFile "git.credentialsFile" "/run/secrets/nxf-git-credentials" auto.git.credentialsFile
