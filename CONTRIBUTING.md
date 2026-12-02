@@ -96,8 +96,9 @@ change them here first.
 | `nix/init-module.nix` | The generator of `nix/nxf.nix` from the options of the module |
 | `nix/nxf.nix` | The module file `nxf init` writes; generated, renew it with `just generate` |
 
-- The version lives in `Cargo.toml`; the package reads it. Bump it with every
-  change of behaviour.
+- The version lives in `Cargo.toml`; the package reads it. Releases bump the
+  patch version automatically. Set a higher minor or major version explicitly
+  for changes that need one; see [Releases](#releases).
 - `git.rs`, `flake.rs` and `nixos.rs` each wrap one tool and do not use each
   other. They may use `output.rs` for progress and failure diagnostics, and
   `env.rs`, `process.rs` and `state.rs`, which uses none of the three modules. The
@@ -280,18 +281,39 @@ A change of behaviour is done when all of this holds:
 
 ## Releases
 
-The package version in `Cargo.toml` is the release version. Update its entry
-in `Cargo.lock` as well, run `just check`, then push a matching `v<version>`
-tag to GitHub. Tag publication is a maintainer action, not part of local tests.
+Every push to `main` automatically releases the checked revision. No manual
+version bump, tag push, release PR, publishing token or release-page editing
+is needed. Pull requests run checks without publishing.
 
-The release workflow rejects a mismatched tag and runs the existing checks
-before creating a draft release. Native x86_64 and ARM64 Linux runners build
-the Nix package, check its version, and export the complete runtime closure,
-its store path and SHA-256 checksums. Only after both uploads succeed is the
-draft published as the latest release. No external publishing secrets are
-needed: the workflow uses the repository's `GITHUB_TOKEN`.
+The workflow runs the existing checks and release-automation tests, then
+chooses a stable version:
 
-A failed build leaves an unpublished draft. Re-run failed jobs to finish it;
-uploads replace assets of the same name. An already published release cannot
-be rebuilt by rerunning the whole workflow: use a new version and tag instead.
-The install instructions in the README cover both flake and closure installs.
+- If `Cargo.toml` is newer than every existing stable version tag, use it.
+- Otherwise increment the patch component of the highest stable tag.
+- To choose a new minor or major release, update `Cargo.toml` and nxf's entry
+  in `Cargo.lock` before merging. Prerelease versions are not automated.
+
+When an automatic bump is needed, the workflow creates a release commit
+containing only the two version changes, directly above the checked revision.
+The release commit uses the Medusa GitHub identity, scoped to
+that CI step without changing contributor Git configuration.
+It pushes a `v<version>` tag, **not a commit back to `main`**. Thus `main` may
+retain an older version; the tag is the authoritative released source.
+Branch protection does not need a bot-push exception. Tag rules must permit
+the workflow's `GITHUB_TOKEN` to create `v*` tags.
+
+The same workflow continues directly after pushing the tag: tags pushed with
+`GITHUB_TOKEN` do not start another Actions run. Native x86_64 and ARM64 Linux
+runners check out the exact tagged commit, build the Nix package, check its
+version, and export the complete runtime closure, its store path and SHA-256
+checksums. Only after both uploads succeed is the draft published as latest.
+
+All releases share one concurrency group: runs never publish simultaneously.
+GitHub may replace pending runs during rapid pushes; the newest revision
+includes those earlier changes. A failed build leaves an unpublished draft;
+rerun failed jobs to finish it. A full rerun reuses the source revision's tag
+and draft, and an already published release is left unchanged.
+
+Manual matching `v<version>` tag pushes remain supported and run the same
+checks and packaging. Do not move or delete published tags. The install
+instructions in the README cover both flake and closure installs.

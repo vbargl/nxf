@@ -1,16 +1,13 @@
 name: check
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_call:
 
 permissions:
   contents: read
 
-# A newer push to a pull request replaces its run; every push to main has a
-# group of its own, so its run ends.
+# A newer pull-request push replaces its run; release checks run to completion.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -32,5 +29,7 @@ jobs:
             ~/.cargo/registry
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock') }}
+      - name: Test release automation
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Check
         run: nix develop --command just check
