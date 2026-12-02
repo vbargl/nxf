@@ -277,3 +277,21 @@ A change of behaviour is done when all of this holds:
 - The [README](README.md) describes the behaviour.
 - `nix/nxf.nix` is renewed when the options of the module changed; see
   [Layout](#layout).
+
+## Releases
+
+The package version in `Cargo.toml` is the release version. Update its entry
+in `Cargo.lock` as well, run `just check`, then push a matching `v<version>`
+tag to GitHub. Tag publication is a maintainer action, not part of local tests.
+
+The release workflow rejects a mismatched tag and runs the existing checks
+before creating a draft release. Native x86_64 and ARM64 Linux runners build
+the Nix package, check its version, and export the complete runtime closure,
+its store path and SHA-256 checksums. Only after both uploads succeed is the
+draft published as the latest release. No external publishing secrets are
+needed: the workflow uses the repository's `GITHUB_TOKEN`.
+
+A failed build leaves an unpublished draft. Re-run failed jobs to finish it;
+uploads replace assets of the same name. An already published release cannot
+be rebuilt by rerunning the whole workflow: use a new version and tag instead.
+The install instructions in the README cover both flake and closure installs.
