@@ -930,10 +930,16 @@ https://machine:TOKEN@git.example.org
 services.nxf.autoUpdate.git.config = {
   "user.email" = "machine@example.org";
   "credential.helper" = "store --file=/run/secrets/nxf-git-credentials";
-  # A helper for one host answers before the file for that host.
+  # Asked when the file has no line for git.example.org.
   "credential.https://git.example.org.helper" = "/run/current-system/sw/bin/my-helper";
 };
 ```
+
+Git asks the helpers in the order of the settings, which `git.config` sorts by
+key, and takes the first answer. `credential.helper` comes before
+`credential.https://…`, so a file line for a host wins over that host's own
+helper; leave the host out of the file. In `git.configFile` the order is the
+file's own.
 
 `github:`, `gitlab:` and tarball inputs are fetched by Nix itself. Give their
 tokens in `nixConfigFile`, a nix.conf fragment:
