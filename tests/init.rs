@@ -133,8 +133,8 @@ fn module_file() {
         "# hooks.check = \"\";",
         "# hooks.failure = \"\";",
         "# hooks.timeout = 60;",
-        "# git.identity = ",
-        "# git.credentialsFile = null;",
+        "# git.config = { };",
+        "# git.configFile = null;",
         "# nixConfigFile = null;",
     ] {
         assert_contains(MODULE, option);

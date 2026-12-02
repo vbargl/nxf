@@ -70,31 +70,20 @@
     # Seconds the `hooks.check` and the `hooks.failure` each have to end.
     # hooks.timeout = 60;
 
-    # The identity of the lockfile commits of every task, by the timer
-    # and by hand: tasks run as the user `nxf`, whoever starts them. The
-    # e-mail is empty by default: the commits stay on the machine and
-    # nobody writes to their author. With null, Git's own configuration
-    # decides.
-    # git.identity = { name = "nxf"; email = ""; };
-
     # Git settings of every task, by the timer and by hand, and so of every
     # Git input that Nix fetches for them: `section.key` or
     # `section.subsection.key`, as `git config` names them. A list gives a
-    # key several values. Not together with `configFile`.
+    # key several values. The lockfile commits carry the name `nxf` and no
+    # e-mail unless `user.name` or `user.email` says otherwise. Not
+    # together with `configFile`.
     # git.config = { };
 
     # A Git configuration file for every task, read as `include.path`: a
     # file committed beside the flake, or one outside the store. The user
-    # `nxf` must be able to read it. Not together with `config`; put
-    # tokens in `credentialsFile`, not here.
+    # `nxf` must be able to read it. Not together with `config`. Keep
+    # tokens out of the store: name a file outside it, such as
+    # `credential.helper = store --file=/run/secrets/nxf-git-credentials`.
     # git.configFile = null;
-
-    # A file in the format of git-credential-store, one
-    # `https://user:token@host` line per host, for inputs fetched with Git
-    # over HTTPS. It may be anywhere outside the Nix store; the user
-    # `nxf` must be able to read it, and nobody else should. Give it as a
-    # string: Nix copies a path literal into the store.
-    # git.credentialsFile = null;
 
     # A nix.conf fragment for the update only, such as
     # `access-tokens = github.com=<token>` for `github:` inputs or

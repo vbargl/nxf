@@ -24,26 +24,32 @@ let
     "report"
   ];
 
-  # The machine's own settings first, so that its credential helpers answer
-  # before the credentials file for the hosts they name.
-  gitConfig =
-    lib.optional (auto.git.configFile != null) {
-      key = "include.path";
-      value = toString auto.git.configFile;
+  # The identity of the lockfile commits first: the name nxf and no e-mail, as
+  # the commits stay on the machine and nobody writes to their author. The
+  # machine's own settings come after it and so override it.
+  gitConfig = [
+    {
+      key = "user.name";
+      value = "nxf";
     }
-    ++ lib.concatLists (
-      lib.mapAttrsToList (
-        key: value:
-        map (v: {
-          inherit key;
-          value = if builtins.isBool v then lib.boolToString v else toString v;
-        }) (lib.toList value)
-      ) auto.git.config
-    )
-    ++ lib.optional (auto.git.credentialsFile != null) {
-      key = "credential.helper";
-      value = "store --file=${auto.git.credentialsFile}";
-    };
+    {
+      key = "user.email";
+      value = "";
+    }
+  ]
+  ++ lib.optional (auto.git.configFile != null) {
+    key = "include.path";
+    value = toString auto.git.configFile;
+  }
+  ++ lib.concatLists (
+    lib.mapAttrsToList (
+      key: value:
+      map (v: {
+        inherit key;
+        value = if builtins.isBool v then lib.boolToString v else toString v;
+      }) (lib.toList value)
+    ) auto.git.config
+  );
 
   # Only the user nxf has sudo, for the switch; the group only reaches the socket.
   sudoRules = [
@@ -135,14 +141,9 @@ let
     GIT_TERMINAL_PROMPT = "0";
     GIT_SSH_COMMAND = "${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=30";
   }
-  // lib.optionalAttrs (gitConfig != [ ]) (
-    gitConfigEnvironment // { GIT_CONFIG_COUNT = toString (lib.length gitConfig); }
-  )
-  // lib.optionalAttrs (auto.git.identity != null) {
-    GIT_AUTHOR_NAME = auto.git.identity.name;
-    GIT_AUTHOR_EMAIL = auto.git.identity.email;
-    GIT_COMMITTER_NAME = auto.git.identity.name;
-    GIT_COMMITTER_EMAIL = auto.git.identity.email;
+  // gitConfigEnvironment
+  // {
+    GIT_CONFIG_COUNT = toString (lib.length gitConfig);
   }
   // lib.optionalAttrs (auto.nixConfigFile != null) {
     NIX_CONFIG = "!include ${auto.nixConfigFile}";
@@ -313,35 +314,6 @@ in
       };
 
       git = {
-        identity = lib.mkOption {
-          type = lib.types.nullOr (
-            lib.types.submodule {
-              options = {
-                name = lib.mkOption {
-                  type = lib.types.str;
-                  description = "The name of the author and the committer.";
-                };
-                email = lib.mkOption {
-                  type = lib.types.str;
-                  description = "The e-mail address of the author and the committer; it may be empty.";
-                };
-              };
-            }
-          );
-          default = {
-            name = "nxf";
-            email = "";
-          };
-          defaultText = lib.literalExpression ''{ name = "nxf"; email = ""; }'';
-          description = ''
-            The identity of the lockfile commits of every task, by the timer
-            and by hand: tasks run as the user `nxf`, whoever starts them. The
-            e-mail is empty by default: the commits stay on the machine and
-            nobody writes to their author. With null, Git's own configuration
-            decides.
-          '';
-        };
-
         config = lib.mkOption {
           type = lib.types.attrsOf (
             lib.types.oneOf [
@@ -354,15 +326,18 @@ in
           default = { };
           example = lib.literalExpression ''
             {
+              "user.email" = "machine@example.org";
+              "credential.helper" = "store --file=/run/secrets/nxf-git-credentials";
               "credential.https://git.example.org.helper" = "/run/current-system/sw/bin/my-helper";
-              "url.ssh://git@git.example.org/.insteadOf" = "https://git.example.org/";
             }
           '';
           description = ''
             Git settings of every task, by the timer and by hand, and so of every
             Git input that Nix fetches for them: `section.key` or
             `section.subsection.key`, as `git config` names them. A list gives a
-            key several values. Not together with `configFile`.
+            key several values. The lockfile commits carry the name `nxf` and no
+            e-mail unless `user.name` or `user.email` says otherwise. Not
+            together with `configFile`.
           '';
         };
 
@@ -373,21 +348,9 @@ in
           description = ''
             A Git configuration file for every task, read as `include.path`: a
             file committed beside the flake, or one outside the store. The user
-            `nxf` must be able to read it. Not together with `config`; put
-            tokens in `credentialsFile`, not here.
-          '';
-        };
-
-        credentialsFile = lib.mkOption {
-          type = lib.types.nullOr lib.types.path;
-          default = null;
-          example = "/run/secrets/nxf-git-credentials";
-          description = ''
-            A file in the format of git-credential-store, one
-            `https://user:token@host` line per host, for inputs fetched with Git
-            over HTTPS. It may be anywhere outside the Nix store; the user
-            `nxf` must be able to read it, and nobody else should. Give it as a
-            string: Nix copies a path literal into the store.
+            `nxf` must be able to read it. Not together with `config`. Keep
+            tokens out of the store: name a file outside it, such as
+            `credential.helper = store --file=/run/secrets/nxf-git-credentials`.
           '';
         };
       };
@@ -536,7 +499,6 @@ in
           message = "services.nxf.autoUpdate.git.config and git.configFile are both set: give the settings in one of them.";
         }
       ]
-      ++ secretFile "git.credentialsFile" "/run/secrets/nxf-git-credentials" auto.git.credentialsFile
       ++ secretFile "nixConfigFile" "/run/secrets/nxf-nix.conf" auto.nixConfigFile;
 
       environment.etc =
