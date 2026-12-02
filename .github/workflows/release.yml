@@ -2,55 +2,81 @@ name: release
 
 on:
   push:
+    branches: [main]
     tags: ['v[0-9]*']
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  version:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Require the tag to match Cargo.toml
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          python3 - <<'PY'
-          import os, tomllib
-          with open('Cargo.toml', 'rb') as manifest:
-              version = tomllib.load(manifest)['package']['version']
-          assert os.environ['TAG'] == f'v{version}', 'Tag must match the Cargo.toml version'
-          PY
-
   check:
-    needs: version
     uses: ./.github/workflows/check.yml
 
-  draft:
+  prepare:
     needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Choose the version and create the release tag
+        id: release
+        env:
+          # Scoped to this CI step; never changes a contributor's Git config.
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = tag ]; then
+            python3 - <<'PYTHON'
+          import os, tomllib
+          with open('Cargo.toml', 'rb') as manifest:
+              version = tomllib.load(manifest)['package']['version']
+          assert os.environ['TAG'] == f'v{version}', 'Tag must match Cargo.toml'
+          PYTHON
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/prepare-release.py
+          fi
+
+  draft:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.draft.outputs.published }}
     steps:
       - name: Create or reuse an unpublished draft
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           if gh release view "$TAG" --json isDraft > release.json; then
-            jq --exit-status '.isDraft == true' release.json
+            echo "published=$(jq -r '.isDraft | not' release.json)" >> "$GITHUB_OUTPUT"
           else
             gh release create "$TAG" --verify-tag --draft --title "$TAG" --generate-notes
           fi
 
   package:
-    needs: draft
+    needs: [prepare, draft]
+    if: needs.draft.outputs.published != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -65,11 +91,13 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: Build, smoke-test and export the complete runtime closure
         env:
           SYSTEM: ${{ matrix.system }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           package=$(nix build ".#packages.$SYSTEM.nxf" --out-link result --print-out-paths)
@@ -85,11 +113,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: gh release upload "$TAG" dist/* --clobber
 
   publish:
-    needs: package
+    needs: [prepare, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -98,5 +126,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: gh release edit "$TAG" --draft=false --latest
