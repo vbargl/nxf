@@ -333,8 +333,8 @@ directory for every user; see
 [Who runs it, and who may work with it](#who-runs-it-and-who-may-work-with-it).
 `services.nxf.autoUpdate.enable` does the same and adds the timer. The module
 refuses, when the configuration is evaluated, a machine without sudo, an empty
-`services.nxf.flake` with the timer, and a `git.credentialsFile` or
-`nixConfigFile` that is in the Nix store or is a path literal. The package
+`services.nxf.flake` with the timer, both `git.config` and `git.configFile`,
+and a `nixConfigFile` that is in the Nix store or is a path literal. The package
 alone is `nxf.packages.<system>.nxf`; it brings nh, dix, Git, Nix, OpenSSH,
 tar, coreutils and systemd for machines that do not have them on `PATH`.
 [Layout](CONTRIBUTING.md#layout) lists the programs nxf calls.
@@ -684,8 +684,8 @@ records stay in `/var/lib/nxf`, and `nxf status` reads the results from
 | `hooks.check` | none | Script that is asked before an update starts |
 | `hooks.failure` | none | Script that runs after a failed update, or an input to report |
 | `hooks.timeout` | `60` | Seconds each of the two hooks has to end; the module sets `NXF_HOOK_TIMEOUT` from it, which is 60 when nothing sets it |
-| `git.identity` | `nxf`, no e-mail | Identity of the lockfile commits of the update |
-| `git.credentialsFile` | none | Tokens for Git inputs over HTTPS |
+| `git.config` | none | Git settings of every task: identity, credential helpers, rewrites |
+| `git.configFile` | none | The same as a Git configuration file (`include.path`) |
 | `nixConfigFile` | none | nix.conf fragment with tokens for other fetchers |
 
 Every duration is a whole number of seconds.
@@ -843,7 +843,7 @@ per-user.
 ### Who runs it, and who may work with it
 
 Every task runs as the system user `nxf`, not as root, whoever starts it, and
-commits with the identity of `git.identity`. Only the switch needs root, and
+commits as `nxf` unless `git.config` names another identity. Only the switch needs root, and
 nh gets it with sudo. The module therefore lets the user `nxf`, and nobody
 else, use sudo without a password: an unattended run cannot answer a prompt.
 The group `nxf` has no sudo.
@@ -907,17 +907,32 @@ usually root, because the user `nxf` exists only once the configuration is
 active. The module hands it over when the machine starts, and after every
 switch that changes the module.
 
-The commits of the update carry the name `nxf` and no e-mail: they stay on the
-machine. Set `git.identity` for another identity, for example when the machine
-flake is pushed to a server that wants an e-mail.
+Git gets the machine's own settings from `git.config`, or from a file named by
+`git.configFile` (for example one committed beside the flake), not both. Every
+task has them, by the timer and by hand, and so does every Git input that Nix
+fetches for it.
 
-Inputs fetched with Git over HTTPS (`git+https://...`) take a token from
-`git.credentialsFile`, a file in the format of
+The commits of the update carry the name `nxf` and the e-mail
+`nxf@<hostname>.local`: they stay on the machine, and nobody receives mail
+there. Set `user.name` and `user.email` for another identity, for example
+when the machine flake is pushed to a server that wants an e-mail.
+
+Inputs fetched with Git over HTTPS (`git+https://...`) take their tokens from
+a credential helper. A file in the format of
 [git-credential-store](https://git-scm.com/docs/git-credential-store), one
-line for each server:
+line for each server, is the simplest:
 
 ```
 https://machine:TOKEN@git.example.org
+```
+
+```nix
+services.nxf.autoUpdate.git.config = {
+  "user.email" = "machine@example.org";
+  "credential.helper" = "store --file=/run/secrets/nxf-git-credentials";
+  # A helper for one host answers before the file for that host.
+  "credential.https://git.example.org.helper" = "/run/current-system/sw/bin/my-helper";
+};
 ```
 
 `github:`, `gitlab:` and tarball inputs are fetched by Nix itself. Give their
@@ -927,7 +942,7 @@ tokens in `nixConfigFile`, a nix.conf fragment:
 access-tokens = github.com=TOKEN
 ```
 
-Where the two files are is yours to choose: a directory beside the flake
+Where the token files are is yours to choose: a directory beside the flake
 that Git ignores, or secrets committed encrypted that sops-nix or agenix
 decrypt. They must be outside the Nix store, the user `nxf` must be able to
 read them, and nobody else should. Give each as a string: Nix copies a path

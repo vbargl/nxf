@@ -30,8 +30,8 @@ let
     "hooks.check"
     "hooks.failure"
     "hooks.timeout"
-    "git.identity"
-    "git.credentialsFile"
+    "git.config"
+    "git.configFile"
     "nixConfigFile"
   ];
 

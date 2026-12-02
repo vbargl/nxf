@@ -31,7 +31,10 @@ let
   root = system {
     services.nxf.autoUpdate = {
       enable = true;
-      git.credentialsFile = "/run/secrets/git-credentials";
+      git.config = {
+        "credential.helper" = "store --file=/run/secrets/git-credentials";
+        "user.email" = "machine@example.org";
+      };
       nixConfigFile = "/run/secrets/nix.conf";
       health.checks."10-units" = "test -z \"$(systemctl --failed --no-legend)\"";
       health.timeout = 600;
@@ -52,7 +55,6 @@ let
         randomizedDelay = 1200;
         fixedDelay = false;
         updateTimeout = 2700;
-        git.identity = null;
       };
     };
   };
@@ -106,17 +108,29 @@ let
     imports = [ (autoUpdateWith { }) ];
     services.nxf.flake = "";
   };
-  storeToken = system (autoUpdateWith {
-    git.credentialsFile = builtins.toFile "git-credentials" "https://machine:token@git.example.org";
-  });
   storeNixConfig = system (autoUpdateWith {
     nixConfigFile = builtins.toFile "nix.conf" "access-tokens = github.com=token";
   });
   pathNixConfig = system (autoUpdateWith {
     nixConfigFile = /. + "/run/secrets/nix.conf";
   });
-  pathToken = system (autoUpdateWith {
-    git.credentialsFile = /. + "/run/secrets/git-credentials";
+  # The machine's own Git settings, after the default identity.
+  gitSettings = system (autoUpdateWith {
+    git.config = {
+      "credential.https://git.example.org.helper" = "/run/helper forgejo";
+      "credential.https://git.example.org.useHttpPath" = true;
+      "url.ssh://git@git.example.org/.insteadOf" = [
+        "https://git.example.org/a/"
+        "https://git.example.org/b/"
+      ];
+    };
+  });
+  gitConfigFile = system (autoUpdateWith {
+    git.configFile = "/etc/nixos/git.config";
+  });
+  gitBoth = system (autoUpdateWith {
+    git.config."core.askPass" = "";
+    git.configFile = "/etc/nixos/git.config";
   });
 in
 pkgs.runCommand "nxf-module-check"
@@ -171,10 +185,12 @@ pkgs.runCommand "nxf-module-check"
     disabledRefusals = refusals disabled;
     noSudoRefusals = refusals noSudo;
     noFlakeRefusals = refusals noFlake;
-    storeTokenRefusals = refusals storeToken;
-    pathTokenRefusals = refusals pathToken;
     storeNixConfigRefusals = refusals storeNixConfig;
     pathNixConfigRefusals = refusals pathNixConfig;
+    gitSettingsService = unit gitSettings "nxf-auto-update.service";
+    gitSettingsTask = unit gitSettings "nxf@.service";
+    gitConfigFileService = unit gitConfigFile "nxf-auto-update.service";
+    gitBothRefusals = refusals gitBoth;
     sudoRsRule = builtins.toJSON (
       builtins.any (rule: rule.users == [ "nxf" ]) withSudoRs.security.sudo-rs.extraRules
     );
@@ -205,6 +221,9 @@ pkgs.runCommand "nxf-module-check"
     plainEtc = builtins.concatStringsSep " " (builtins.attrNames plain.environment.etc);
     passAsFile = [
       "healthSettings"
+      "gitSettingsService"
+      "gitSettingsTask"
+      "gitConfigFileService"
       "rootService"
       "rootTimer"
       "plainService"
@@ -228,12 +247,17 @@ pkgs.runCommand "nxf-module-check"
     has "$rootServicePath" 'bin/nxf auto-update'
     has "$rootServicePath" '"NXF_FLAKE=/etc/nixos"'
     has "$rootServicePath" '"NXF_STATE=/var/lib/nxf"'
-    has "$rootServicePath" '"GIT_COMMITTER_NAME=nxf"'
-    # No e-mail by default: the variable is there and empty.
-    has "$rootServicePath" '"GIT_COMMITTER_EMAIL="'
-    has "$rootServicePath" '"GIT_CONFIG_COUNT=1"'
-    has "$rootServicePath" '"GIT_CONFIG_KEY_0=credential.helper"'
-    has "$rootServicePath" '"GIT_CONFIG_VALUE_0=store --file=/run/secrets/git-credentials"'
+    # The default identity comes first, the machine's own settings after it.
+    has "$rootServicePath" '"GIT_CONFIG_COUNT=4"'
+    has "$rootServicePath" '"GIT_CONFIG_KEY_0=user.name"'
+    has "$rootServicePath" '"GIT_CONFIG_VALUE_0=nxf"'
+    has "$rootServicePath" '"GIT_CONFIG_KEY_1=user.email"'
+    has "$rootServicePath" '"GIT_CONFIG_VALUE_1=nxf@machine.local"'
+    has "$rootServicePath" '"GIT_CONFIG_KEY_2=credential.helper"'
+    has "$rootServicePath" '"GIT_CONFIG_VALUE_2=store --file=/run/secrets/git-credentials"'
+    has "$rootServicePath" '"GIT_CONFIG_VALUE_3=machine@example.org"'
+    lacks "$rootServicePath" 'GIT_COMMITTER'
+    lacks "$rootServicePath" 'GIT_AUTHOR'
     has "$rootServicePath" '"NIX_CONFIG=!include /run/secrets/nix.conf"'
     # The times are in /etc, which the switch replaces; the unit keeps running.
     lacks "$rootServicePath" 'NXF_HEALTH'
@@ -294,8 +318,8 @@ pkgs.runCommand "nxf-module-check"
       has "$task" '"HOME=/var/cache/nxf"'
     done
     # The environment is that of the timer's unit: a task is the same by hand and by the timer.
-    for variable in 'NXF_FLAKE=/etc/nixos' 'NXF_STATE=/var/lib/nxf' 'GIT_COMMITTER_NAME=nxf' \
-      'GIT_CONFIG_VALUE_0=store --file=/run/secrets/git-credentials' \
+    for variable in 'NXF_FLAKE=/etc/nixos' 'NXF_STATE=/var/lib/nxf' 'GIT_CONFIG_VALUE_0=nxf' \
+      'GIT_CONFIG_VALUE_2=store --file=/run/secrets/git-credentials' \
       'NIX_CONFIG=!include /run/secrets/nix.conf' 'GIT_TERMINAL_PROMPT=0' 'NXF_HOOK_TIMEOUT=30'; do
       has "$rootTaskPath" "\"$variable\""
       has "$rootServicePath" "\"$variable\""
@@ -328,7 +352,7 @@ pkgs.runCommand "nxf-module-check"
     has "$plainServicePath" 'User=nxf'
     has "$plainServicePath" '"NXF_FLAKE=/srv/machine"'
     lacks "$plainServicePath" 'GIT_COMMITTER_EMAIL'
-    lacks "$plainServicePath" 'GIT_CONFIG_COUNT'
+    has "$plainServicePath" '"GIT_CONFIG_COUNT=2"'
     lacks "$plainServicePath" 'NIX_CONFIG'
     has "$plainPermissionsPath" "flake=/srv/machine"
     has "$plainGitconfig" 'directory = "/srv/machine"'
@@ -345,9 +369,21 @@ pkgs.runCommand "nxf-module-check"
     test "$disabledRefusals" = '[]'
     test "$noSudoRefusals" = '["services.nxf needs sudo: the user nxf switches the system with it. Set security.sudo.enable or security.sudo-rs.enable to true."]'
     test "$noFlakeRefusals" = '["services.nxf.autoUpdate.enable needs services.nxf.flake: set it to the directory of the machine flake, such as \"/etc/nixos\"."]'
-    test "$storeTokenRefusals" = '["services.nxf.autoUpdate.git.credentialsFile is in the Nix store, where everyone can read the tokens: set it to a path outside the store, such as \"/run/secrets/nxf-git-credentials\"."]'
-    test "$pathTokenRefusals" = '["services.nxf.autoUpdate.git.credentialsFile is a Nix path, which Nix copies into the store, where everyone can read the tokens: give it as a string, such as \"/run/secrets/nxf-git-credentials\"."]'
     test "$storeNixConfigRefusals" = '["services.nxf.autoUpdate.nixConfigFile is in the Nix store, where everyone can read the tokens: set it to a path outside the store, such as \"/run/secrets/nxf-nix.conf\"."]'
+    test "$gitBothRefusals" = '["services.nxf.autoUpdate.git.config and git.configFile are both set: give the settings in one of them."]'
+    # Each setting is one numbered variable, a list one per value.
+    for service in "$gitSettingsServicePath" "$gitSettingsTaskPath"; do
+      has "$service" '"GIT_CONFIG_COUNT=6"'
+      has "$service" '=credential.https://git.example.org.helper"'
+      has "$service" '=/run/helper forgejo"'
+      has "$service" '=credential.https://git.example.org.useHttpPath"'
+      has "$service" '=true"'
+      has "$service" '=https://git.example.org/a/"'
+      has "$service" '=https://git.example.org/b/"'
+    done
+    has "$gitConfigFileServicePath" '"GIT_CONFIG_COUNT=3"'
+    has "$gitConfigFileServicePath" '"GIT_CONFIG_KEY_2=include.path"'
+    has "$gitConfigFileServicePath" '"GIT_CONFIG_VALUE_2=/etc/nixos/git.config"'
     test "$pathNixConfigRefusals" = '["services.nxf.autoUpdate.nixConfigFile is a Nix path, which Nix copies into the store, where everyone can read the tokens: give it as a string, such as \"/run/secrets/nxf-nix.conf\"."]'
     # The rule for the user goes to the sudo that is enabled.
     test "$sudoRsRule" = true
