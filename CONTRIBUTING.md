@@ -295,7 +295,7 @@ chooses a stable version:
 
 When an automatic bump is needed, the workflow creates a release commit
 containing only the two version changes, directly above the checked revision.
-The release commit uses GitHub’s `github-actions[bot]` identity, scoped to
+The release commit uses the Medusa GitHub identity, scoped to
 that CI step without changing contributor Git configuration.
 It pushes a `v<version>` tag, **not a commit back to `main`**. Thus `main` may
 retain an older version; the tag is the authoritative released source.

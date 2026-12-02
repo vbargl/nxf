@@ -32,10 +32,10 @@ jobs:
         id: release
         env:
           # Scoped to this CI step; never changes a contributor's Git config.
-          GIT_AUTHOR_NAME: github-actions[bot]
-          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-          GIT_COMMITTER_NAME: github-actions[bot]
-          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_AUTHOR_NAME: Medusa
+          GIT_AUTHOR_EMAIL: 359502709+vbargl-medusa@users.noreply.github.com
+          GIT_COMMITTER_NAME: Medusa
+          GIT_COMMITTER_EMAIL: 359502709+vbargl-medusa@users.noreply.github.com
           REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
         run: |

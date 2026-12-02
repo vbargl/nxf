@@ -84,18 +84,18 @@ class ReleaseTest(unittest.TestCase):
             release.git('remote', 'add', 'origin', remote)
             output = Path(external) / 'output'
             env = dict(os.environ, GITHUB_OUTPUT=str(output),
-                       GIT_AUTHOR_NAME='github-actions[bot]',
-                       GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com',
-                       GIT_COMMITTER_NAME='github-actions[bot]',
-                       GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com')
+                       GIT_AUTHOR_NAME='Medusa',
+                       GIT_AUTHOR_EMAIL='359502709+vbargl-medusa@users.noreply.github.com',
+                       GIT_COMMITTER_NAME='Medusa',
+                       GIT_COMMITTER_EMAIL='359502709+vbargl-medusa@users.noreply.github.com')
             subprocess.run(['python3', str(SCRIPT)], env=env, check=True,
                            capture_output=True)
             values = dict(line.split('=', 1) for line in output.read_text().splitlines())
             self.assertEqual(values['tag'], 'v0.19.1')
             self.assertEqual(release.git('show', '-s', '--format=%an|%ae|%cn|%ce',
                                          values['commit']),
-                             'github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com|'
-                             'github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com')
+                             'Medusa|359502709+vbargl-medusa@users.noreply.github.com|'
+                             'Medusa|359502709+vbargl-medusa@users.noreply.github.com')
             self.assertIn(values['commit'], release.git('ls-remote', 'origin', 'refs/tags/v0.19.1'))
             release.git('checkout', '--quiet', source)
             subprocess.run(['python3', str(SCRIPT)], env=env, check=True,
