@@ -310,6 +310,43 @@ skipped until it is found.
 
 ## Install
 
+### Command only
+
+With Nix and flakes enabled, install the package (x86_64 or ARM64 Linux):
+
+```sh
+nix profile install github:vbargl/nxf#nxf
+nxf version
+```
+
+To pin a release, use `github:vbargl/nxf/v0.19.0#nxf` instead (once that tag
+is published). `nix run github:vbargl/nxf#nxf -- --help` runs without installing.
+The package includes the runtime tools; this does not enable the NixOS service.
+
+### Prebuilt releases
+
+[GitHub Releases](https://github.com/vbargl/nxf/releases) provides a complete
+Nix runtime closure for each supported architecture. On a machine with Nix,
+download the matching `.nar.xz`, `.store-path` and `.sha256` files from the
+same release, then, for example:
+
+```sh
+asset=nxf-v0.19.0-x86_64-linux
+sha256sum --check "$asset.sha256"
+xz --decompress --stdout "$asset.nar.xz" | sudo nix-store --import
+nix profile install "$(cat "$asset.store-path")"
+nxf version
+```
+
+Replace the version and architecture to match the download. These are Nix
+packages, not standalone binaries or `.deb`/`.rpm` packages. Import requires
+a trusted Nix user (usually root); it imports unsigned store paths, so only
+import releases you trust. Checksums detect corruption, not publisher identity.
+The closure includes runtime dependencies and needs no compilation. The
+service and system configuration are still enabled through the module below.
+
+### NixOS module
+
 The flake provides the package and a NixOS module:
 
 ```nix
