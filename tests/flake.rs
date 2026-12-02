@@ -116,7 +116,7 @@ fn update() {
     let fx = fixture();
     let (a, b) = (fx.locked("a"), fx.locked("b"));
     fx.bump(&["a", "b"]);
-    flake::update(&fx.checkout, &names(&["b"])).unwrap();
+    flake::update(&fx.checkout, &names(&["b"]), false).unwrap();
     assert_eq!(fx.locked("a"), a);
     assert_ne!(fx.locked("b"), b);
     assert_eq!(fx.porcelain(), "M flake.lock");
