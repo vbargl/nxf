@@ -55,6 +55,11 @@ through `upgrade`, so one of those must be given. A name that is neither a
 task nor an input is an error, and a task name wins over an input of the same
 name.
 
+Add `--refresh` to `update` or `upgrade` (for example,
+`nxf update nixpkgs --refresh`) to ask Nix to refresh the input sources
+instead of trusting its fetcher cache. This passes Nix’s `--refresh`; it
+does not delete store paths or force unchanged inputs to build again.
+
 ## One configuration
 
 A machine flake holds the configuration of one machine. nxf builds

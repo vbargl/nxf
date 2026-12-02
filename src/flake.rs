@@ -43,13 +43,16 @@ pub fn checkout() -> Result<PathBuf, String> {
 }
 
 /// Updates the given inputs, or all of them, in the lockfile, without committing it.
-pub fn update(dir: &Path, inputs: &[String]) -> Result<(), String> {
+pub fn update(dir: &Path, inputs: &[String], refresh: bool) -> Result<(), String> {
     let mut nix = Command::new("nix");
     nix.args(["flake", "update"])
         .args(inputs)
         .arg("--flake")
         .arg(dir)
         .args(["--log-format", "internal-json"]);
+    if refresh {
+        nix.arg("--refresh");
+    }
     output::stream(&mut nix, true, inputs)
 }
 

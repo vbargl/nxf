@@ -283,6 +283,7 @@ struct Run<'a> {
     configuration: &'a str,
     last: bool,
     upgrade: bool,
+    refresh: bool,
     /// The commit an earlier update task made, if any.
     update_commit: &'a str,
     /// How the automatic update treats each input. None for a run by hand,
@@ -378,11 +379,16 @@ struct InputResult {
 }
 
 /// Leaves the lockfile committed or restored, never changed.
-fn update_input(dir: &Path, configuration: &str, input: &str) -> Result<InputResult, String> {
+fn update_input(
+    dir: &Path,
+    configuration: &str,
+    input: &str,
+    refresh: bool,
+) -> Result<InputResult, String> {
     let before = flake::lock(dir)?;
     let attempt = || -> Result<(), String> {
         let base = git::clean_tree(dir);
-        flake::update(dir, &[input.to_string()])?;
+        flake::update(dir, &[input.to_string()], refresh)?;
         if git::changed(dir, "flake.lock") {
             let source = base.as_ref().and_then(|tree| git::worktree_diff(dir, tree));
             let system = nixos::build(dir, configuration)?;
@@ -491,7 +497,7 @@ fn update(run: &Run, inputs: &[String], noted: &mut Vec<Outcome>) -> Result<(), 
     let mut results = Vec::new();
     for input in &selected {
         let pending = output::pending(&format!("Checking input {input}"));
-        let result = update_input(dir, run.configuration, input);
+        let result = update_input(dir, run.configuration, input, run.refresh);
         output::settle(pending);
         let result = result?;
         output::row(
@@ -660,8 +666,13 @@ fn diagnostics(stderr: &str) -> Vec<String> {
 
 /// Runs the given tasks in order and returns one outcome per task that ran.
 /// A failure stops later tasks. Quiet runs print nothing.
-pub fn run(given: &[String], quiet: bool, commands: &[String]) -> Result<Vec<Outcome>, String> {
-    run_with(given, quiet, None, commands)
+pub fn run(
+    given: &[String],
+    quiet: bool,
+    refresh: bool,
+    commands: &[String],
+) -> Result<Vec<Outcome>, String> {
+    run_with(given, quiet, refresh, None, commands)
 }
 
 /// What the automatic update settles once for all its tasks.
@@ -681,12 +692,13 @@ pub fn run_unattended(
     setup: &Unattended,
     commands: &[String],
 ) -> Result<Vec<Outcome>, String> {
-    run_with(given, true, Some(setup), commands)
+    run_with(given, true, false, Some(setup), commands)
 }
 
 fn run_with(
     given: &[String],
     quiet: bool,
+    refresh: bool,
     setup: Option<&Unattended>,
     commands: &[String],
 ) -> Result<Vec<Outcome>, String> {
@@ -717,6 +729,7 @@ fn run_with(
             configuration: &configuration,
             last: index + 1 == chosen.len(),
             upgrade: given.iter().any(|word| word == "upgrade"),
+            refresh,
             update_commit: &update_commit,
             strategies: setup.map(|setup| &setup.strategies),
         };

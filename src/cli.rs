@@ -43,6 +43,10 @@ struct RunArgs {
     #[arg(long)]
     dry_run: bool,
 
+    /// Refresh input sources instead of using the fetcher cache during update.
+    #[arg(long)]
+    refresh: bool,
+
     /// Print each task's result as JSON, for scripts.
     #[arg(long)]
     json: bool,
@@ -263,7 +267,7 @@ fn run_tasks(args: RunArgs) -> ExitCode {
             Err(error) => fail(&error, args.json),
         };
     }
-    match tasks::run(&args.words, args.json, &commands()) {
+    match tasks::run(&args.words, args.json, args.refresh, &commands()) {
         Ok(outcomes) => {
             if args.json {
                 output::data(&results::outcomes_json(&outcomes));

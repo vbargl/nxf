@@ -802,3 +802,45 @@ fn configuration() {
     fx.run(&["build"]).ok();
     assert_contains(&fx.nh_calls()[1], "# --hostname default ");
 }
+
+/// Refresh reaches each selected input's Nix update, but is opt-in.
+#[test]
+fn refresh() {
+    for (args, inputs, refresh) in [
+        (vec!["update"], vec!["a", "b"], false),
+        (vec!["update", "--refresh"], vec!["a", "b"], true),
+        (vec!["--refresh", "update", "b"], vec!["b"], true),
+        (vec!["upgrade", "a", "--refresh", "--json"], vec!["a"], true),
+    ] {
+        let fx = fixture().with("NXF_TEST_BUILD", &fake_systems().one);
+        let log = common::spy(&fx, "nix");
+        fx.run(&args).ok();
+        let updates: Vec<_> = common::calls(&log)
+            .into_iter()
+            .filter(|call| call.starts_with("flake update "))
+            .collect();
+        assert_eq!(updates.len(), inputs.len());
+        for (call, input) in updates.iter().zip(inputs) {
+            assert!(
+                call.starts_with(&format!("flake update {input} ")),
+                "{call}"
+            );
+            assert_eq!(
+                call.split_whitespace().any(|arg| arg == "--refresh"),
+                refresh
+            );
+        }
+    }
+}
+
+/// A refreshed dry run plans tasks without updating or building anything.
+#[test]
+fn refresh_dry_run() {
+    let fx = fixture();
+    let log = common::spy(&fx, "nix");
+    fx.run(&["update", "--refresh", "--dry-run"]).ok();
+    assert!(!common::calls(&log)
+        .iter()
+        .any(|call| call.starts_with("flake update ")));
+    assert!(fx.nh_calls().is_empty());
+}

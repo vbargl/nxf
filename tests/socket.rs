@@ -1096,3 +1096,18 @@ fn audit_is_one_short_line() {
     assert!(journal.len() < 2300, "{} bytes", journal.len());
     assert_contains(&journal, "(cut, 40 arguments)");
 }
+
+/// A client's refresh request reaches Nix when the task runs through the socket.
+#[test]
+fn refresh() {
+    let (fx, _) = machine();
+    let log = common::spy(&fx, "nix");
+    fx.run(&["update", "a", "--refresh", "--json"]).ok();
+    let updates: Vec<_> = common::calls(&log)
+        .into_iter()
+        .filter(|call| call.starts_with("flake update "))
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert!(updates[0].starts_with("flake update a "));
+    assert!(updates[0].split_whitespace().any(|arg| arg == "--refresh"));
+}
