@@ -912,8 +912,9 @@ Git gets the machine's own settings from `git.config`, or from a file named by
 task has them, by the timer and by hand, and so does every Git input that Nix
 fetches for it.
 
-The commits of the update carry the name `nxf` and no e-mail: they stay on the
-machine. Set `user.name` and `user.email` for another identity, for example
+The commits of the update carry the name `nxf` and the e-mail
+`nxf@<hostname>.local`: they stay on the machine, and nobody receives mail
+there. Set `user.name` and `user.email` for another identity, for example
 when the machine flake is pushed to a server that wants an e-mail.
 
 Inputs fetched with Git over HTTPS (`git+https://...`) take their tokens from

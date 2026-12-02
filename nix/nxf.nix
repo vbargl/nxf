@@ -73,8 +73,9 @@
     # Git settings of every task, by the timer and by hand, and so of every
     # Git input that Nix fetches for them: `section.key` or
     # `section.subsection.key`, as `git config` names them. A list gives a
-    # key several values. The lockfile commits carry the name `nxf` and no
-    # e-mail unless `user.name` or `user.email` says otherwise. Not
+    # key several values. The lockfile commits carry the name `nxf` and
+    # the e-mail `nxf@<hostname>.local` unless `user.name` or `user.email`
+    # says otherwise. Not
     # together with `configFile`.
     # git.config = { };
 

@@ -24,9 +24,9 @@ let
     "report"
   ];
 
-  # The identity of the lockfile commits first: the name nxf and no e-mail, as
-  # the commits stay on the machine and nobody writes to their author. The
-  # machine's own settings come after it and so override it.
+  # The identity of the lockfile commits first: the name nxf and an address of
+  # the machine that nobody receives mail at, as the commits stay on the
+  # machine. The machine's own settings come after it and so override it.
   gitConfig = [
     {
       key = "user.name";
@@ -34,7 +34,7 @@ let
     }
     {
       key = "user.email";
-      value = "";
+      value = "nxf@${config.networking.hostName}.local";
     }
   ]
   ++ lib.optional (auto.git.configFile != null) {
@@ -335,8 +335,9 @@ in
             Git settings of every task, by the timer and by hand, and so of every
             Git input that Nix fetches for them: `section.key` or
             `section.subsection.key`, as `git config` names them. A list gives a
-            key several values. The lockfile commits carry the name `nxf` and no
-            e-mail unless `user.name` or `user.email` says otherwise. Not
+            key several values. The lockfile commits carry the name `nxf` and
+            the e-mail `nxf@<hostname>.local` unless `user.name` or `user.email`
+            says otherwise. Not
             together with `configFile`.
           '';
         };

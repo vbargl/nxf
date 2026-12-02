@@ -252,7 +252,7 @@ pkgs.runCommand "nxf-module-check"
     has "$rootServicePath" '"GIT_CONFIG_KEY_0=user.name"'
     has "$rootServicePath" '"GIT_CONFIG_VALUE_0=nxf"'
     has "$rootServicePath" '"GIT_CONFIG_KEY_1=user.email"'
-    has "$rootServicePath" '"GIT_CONFIG_VALUE_1="'
+    has "$rootServicePath" '"GIT_CONFIG_VALUE_1=nxf@machine.local"'
     has "$rootServicePath" '"GIT_CONFIG_KEY_2=credential.helper"'
     has "$rootServicePath" '"GIT_CONFIG_VALUE_2=store --file=/run/secrets/git-credentials"'
     has "$rootServicePath" '"GIT_CONFIG_VALUE_3=machine@example.org"'
