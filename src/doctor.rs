@@ -219,7 +219,7 @@ fn records() -> Check {
         check(
             Level::Warn,
             "records",
-            format!("{} is not writable/searchable by this process; {effect}; check permissions and active nxf group membership (a new login may be needed)", shared.display()),
+            format!("{} is not writable/searchable by this process; {effect}; check the updater state permissions", shared.display()),
         )
     } else {
         check(

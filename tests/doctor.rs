@@ -188,7 +188,7 @@ fn record_destination() {
     let result = fx.run(&["doctor"]);
     result.ok();
     assert_eq!(status_of(&result.stdout, "records"), Some("warn"));
-    assert_contains(&result.stdout, "active nxf group membership");
+    assert_contains(&result.stdout, "updater state permissions");
     assert_contains(&result.stdout, &fx.systems().display().to_string());
     assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0);
     fx.set("NXF_STATE", fx.updater.clone());

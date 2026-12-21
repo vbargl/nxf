@@ -155,7 +155,10 @@ pub fn run_lock() -> Result<Option<std::fs::File>, String> {
 
 /// The marker of the last update summary that this user has read.
 pub fn read_marker() -> PathBuf {
-    dir().join(READ)
+    match env::text(env::CLIENT_UID).and_then(|uid| uid.parse::<u32>().ok()) {
+        Some(uid) => dir().join(format!("{READ}-{uid}")),
+        None => dir().join(READ),
+    }
 }
 
 /// The file of the results the updater saved last, in its state directory.
@@ -228,7 +231,9 @@ pub fn remember(tree: &Tree, system: &Path) {
                 return;
             }
             Err(err) => {
-                output::warning(&format!("{err}; shared build records unavailable; check permissions and active nxf group membership."));
+                output::warning(&format!(
+                    "{err}; shared build records unavailable; check the updater state permissions."
+                ));
                 if local == shared {
                     return;
                 }

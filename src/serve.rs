@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::socket::{self, Decoder, Frame, Request, CHUNK, FORWARDED};
-use crate::{env, state};
+use crate::{cli, env, state};
 
 /// How often a task that has ended is looked for, in milliseconds.
 const TICK: i32 = 100;
@@ -94,23 +94,14 @@ fn peer(socket: &UnixStream) -> Result<u32, String> {
     Ok(credentials.uid)
 }
 
-/// Whether the client may ask for this: tasks only. A command, such as `hold`
-/// or `install`, is not run for whoever can reach the socket.
-fn allowed(args: &[String], commands: &[String]) -> Result<(), String> {
-    let Some(first) = args.first() else {
-        return Err("No task is given".to_string());
-    };
-    if commands.contains(first) {
-        return Err(format!("{first} is a command, and only tasks run here"));
-    }
-    Ok(())
-}
-
-fn start(request: &Request) -> Result<Task, String> {
+fn start(request: &Request, uid: u32) -> Result<Task, String> {
     let program = std::env::current_exe().map_err(|err| format!("cannot find nxf: {err}"))?;
     let mut command = Command::new(program);
     // The task runs here: it must not ask this server again.
-    command.args(&request.args).env(env::SOCKET, "");
+    command
+        .args(&request.args)
+        .env(env::SOCKET, "")
+        .env(env::CLIENT_UID, uid.to_string());
     for name in FORWARDED {
         command.env_remove(name);
     }
@@ -429,7 +420,7 @@ fn refuse(socket: &mut UnixStream, why: &str) {
 /// Serves the connection on standard input. A task that ended, whatever its
 /// status, is served: the status is the client's to report, so that a failed
 /// task does not make the unit of the connection fail.
-pub fn run(commands: &[String]) -> Result<bool, String> {
+pub fn run() -> Result<bool, String> {
     // SAFETY: duplicate standard input with close-on-exec, which systemd made the connection.
     let duplicated = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 3) };
     if duplicated < 0 {
@@ -464,8 +455,8 @@ pub fn run(commands: &[String]) -> Result<bool, String> {
         refuse(&mut socket, "The first thing said must be the request");
         return Ok(true);
     };
-    let request = match Request::parse(&json)
-        .and_then(|request| allowed(&request.args, commands).map(|()| request))
+    let (request, run) = match Request::parse(&json)
+        .and_then(|request| cli::socket_run(&request.args).map(|run| (request, run)))
     {
         Ok(request) => request,
         Err(why) => {
@@ -474,24 +465,28 @@ pub fn run(commands: &[String]) -> Result<bool, String> {
         }
     };
     // One run at a time, with the automatic update.
-    let _lock = match state::run_lock() {
-        Ok(Some(lock)) => lock,
-        Ok(None) => {
-            refuse(
-                &mut socket,
-                "Another run is going on: the automatic update or a task of another user\nTry again when it ends.",
-            );
-            return Ok(true);
-        }
-        Err(why) => {
-            refuse(&mut socket, &why);
-            return Ok(true);
-        }
+    let _lock = match run {
+        cli::SocketRun::Command => None,
+        cli::SocketRun::Tasks => match state::run_lock() {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => {
+                refuse(
+                    &mut socket,
+                    "Another run is going on: the automatic update or a task of another user\n\
+                     Try again when it ends.",
+                );
+                return Ok(true);
+            }
+            Err(why) => {
+                refuse(&mut socket, &why);
+                return Ok(true);
+            }
+        },
     };
     let uid = peer(&socket)?;
     let audit = audit(uid, &request.args);
     let _ = io::stderr().write_all(audit.as_bytes());
-    let mut task = match start(&request) {
+    let mut task = match start(&request, uid) {
         Ok(task) => task,
         Err(why) => {
             refuse(&mut socket, &why);

@@ -61,7 +61,7 @@ fn shared_fallback() {
     let result = fx.run(&["switch"]);
     result.ok();
     assert_contains(&result.stderr, "shared build records unavailable");
-    assert_contains(&result.stderr, "active nxf group membership");
+    assert_contains(&result.stderr, "updater state permissions");
     assert!(fx.systems().join(fx.tree()).exists());
     assert_eq!(fx.nh_actions(), ["build", "switch"]);
 }

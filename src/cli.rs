@@ -242,17 +242,16 @@ fn refuse(error: clap::Error, json: bool) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Runs the tasks on the command line: by the server of the socket when the
-/// machine has one, so that they are the same for whoever runs them, and here
-/// when it has none or the tasks only print what they would do.
+fn forward_request(json: bool) -> Option<ExitCode> {
+    let socket = forward::socket()?;
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    Some(match forward::run(&socket, &given) {
+        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+        Err(error) => fail(&error, json),
+    })
+}
+
 fn run_tasks(args: RunArgs) -> ExitCode {
-    if let Some(socket) = forward::socket().filter(|_| !args.dry_run && !args.words.is_empty()) {
-        let given: Vec<String> = std::env::args().skip(1).collect();
-        return match forward::run(&socket, &given) {
-            Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
-            Err(error) => fail(&error, args.json),
-        };
-    }
     if args.words.is_empty() {
         let mut help = Cli::command().after_help(task_list());
         let _ = help.print_help();
@@ -267,6 +266,10 @@ fn run_tasks(args: RunArgs) -> ExitCode {
             Err(error) => fail(&error, args.json),
         };
     }
+    if let Some(code) = forward_request(args.json) {
+        return code;
+    }
+    share_checkout();
     match tasks::run(&args.words, args.json, args.refresh, &commands()) {
         Ok(outcomes) => {
             if args.json {
@@ -422,11 +425,25 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             Ok(true)
         }
         Cmd::AutoUpdate { state } => auto_update::run(&state.unwrap_or_else(state::updater_dir)),
-        Cmd::Serve => serve::run(&commands()),
+        Cmd::Serve => serve::run(),
     }
 }
 
 impl Cmd {
+    fn via_socket(&self) -> bool {
+        match self {
+            Cmd::Status { machines, .. }
+            | Cmd::Doctor { machines }
+            | Cmd::Version {
+                system: true,
+                machines,
+            }
+            | Cmd::Hold { machines, .. }
+            | Cmd::Release { machines } => machines.config.is_none(),
+            _ => false,
+        }
+    }
+
     /// Whether the command was given `--json`.
     fn json(&self) -> bool {
         match self {
@@ -461,6 +478,33 @@ fn share_checkout() {
     state::share_with_group(&flake::location().dir);
 }
 
+fn wants_command(first: &str) -> bool {
+    commands().iter().any(|name| name == first) || matches!(first, "help" | "-h" | "--help")
+}
+
+pub(crate) enum SocketRun {
+    Tasks,
+    Command,
+}
+
+/// Validate the same arguments the child will see, including fleet options.
+pub(crate) fn socket_run(args: &[String]) -> Result<SocketRun, String> {
+    let first = args.first().ok_or("No task is given")?;
+    let argv = std::iter::once("nxf").chain(args.iter().map(String::as_str));
+    if wants_command(first) {
+        if Cli::try_parse_from(argv)
+            .is_ok_and(|cli| cli.command.is_some_and(|cmd| cmd.via_socket()))
+        {
+            return Ok(SocketRun::Command);
+        }
+    } else if TaskCli::try_parse_from(argv).is_ok_and(|cli| !cli.run.words.is_empty()) {
+        return Ok(SocketRun::Tasks);
+    }
+    Err(format!(
+        "{first} with these arguments is not allowed on the socket"
+    ))
+}
+
 pub fn main() -> ExitCode {
     env::enable_flakes();
     // A command is recognised only in first place, so that `nxf test status`
@@ -468,14 +512,9 @@ pub fn main() -> ExitCode {
     let first = std::env::args().nth(1).unwrap_or_default();
     // A command line that clap refuses has no parsed flag: look for the word.
     let refused_json = std::env::args().any(|arg| arg == "--json");
-    let wants_command =
-        commands().contains(&first) || ["help", "-h", "--help"].contains(&first.as_str());
-    if !wants_command {
+    if !wants_command(&first) {
         return match TaskCli::try_parse() {
-            Ok(cli) => {
-                share_checkout();
-                run_tasks(cli.run)
-            }
+            Ok(cli) => run_tasks(cli.run),
             Err(error) => refuse(error, refused_json),
         };
     }
@@ -490,19 +529,21 @@ pub fn main() -> ExitCode {
     };
     match cli.command {
         Some(command) => {
+            let json = command.json();
+            if command.via_socket() {
+                if let Some(code) = forward_request(json) {
+                    return code;
+                }
+            }
             if command.on_checkout() {
                 share_checkout();
             }
-            let json = command.json();
             match run_command(command) {
                 Ok(true) => ExitCode::SUCCESS,
                 Ok(false) => ExitCode::FAILURE,
                 Err(error) => fail(&error, json),
             }
         }
-        None => {
-            share_checkout();
-            run_tasks(cli.run)
-        }
+        None => run_tasks(cli.run),
     }
 }

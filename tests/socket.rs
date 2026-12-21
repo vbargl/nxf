@@ -402,33 +402,85 @@ fn no_server() {
     assert_eq!(ran.code, 1);
     assert_contains(&ran.stderr, "cannot reach");
     assert_contains(&ran.stderr, "nobody-listens");
-    assert_contains(&ran.stderr, "set NXF_SOCKET= to run the task here");
+    assert_contains(&ran.stderr, "Start nxf.socket");
+    let status = fx.run(&["status", "--json"]);
+    assert_eq!(status.code, 1);
+    assert_contains(&status.stdout, "cannot reach");
+    fx.run(&["version"]).ok();
+    assert_ne!(fx.run(&["hold", "--reason", "x"]).code, 0);
+    assert!(!fx.updater.join("hold.json").exists());
     assert!(fx.nh_calls().is_empty());
 }
 
-/// The server runs tasks and nothing else: not a command, and not for a
-/// client of another version.
+/// The service uses its own state and checks out the same flake for all commands.
 #[test]
-fn only_tasks() {
+fn managed_commands() {
+    let (mut fx, _) = machine_with(&[("NXF_SYSTEM", &fake_systems().one)]);
+    fx.run(&["build"]).ok();
+    fx.set("NXF_UPDATER_STATE", fx.dir.join("caller"));
+    fx.set("NXF_FLAKE", fx.dir.join("missing"));
+    fx.run(&["hold", "--reason", "maintenance"]).ok();
+    assert!(fx.updater.join("hold.json").exists());
+    let status = fx.run(&["status", "--json"]);
+    status.ok();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&status.stdout).unwrap()["hold"]["reason"],
+        "maintenance"
+    );
+    fx.run(&["release"]).ok();
+    assert!(!fx.updater.join("hold.json").exists());
+    fx.run(&["doctor"]).ok();
+    fx.run(&["version", "--system"]).ok();
+}
+
+/// Only a text status acknowledges a summary, for the kernel's peer UID.
+#[test]
+fn peer_marker() {
     let (fx, socket) = machine();
-    for (args, why) in [
-        (
-            &["hold", "--reason", "x"][..],
-            "hold is a command, and only tasks run here",
-        ),
-        (
-            &["install", "/tmp/x"][..],
-            "install is a command, and only tasks run here",
-        ),
-        (
-            &["serve"][..],
-            "serve is a command, and only tasks run here",
-        ),
-        (&[][..], "No task is given"),
+    fx.save_update(serde_json::json!({"time":1,"results":[]}));
+    // SAFETY: geteuid has no arguments.
+    let uid = unsafe { libc::geteuid() };
+    let marker = fx.state.join(format!("nxf/update-read-{uid}"));
+    fx.run(&["status", "--json"]).ok();
+    assert!(!marker.exists());
+    let mut status = request(&["status"]);
+    status
+        .env
+        .push(("NXF_CLIENT_UID".into(), uid.wrapping_add(1).to_string()));
+    assert_eq!(ask(&socket, &status).last(), Some(&Frame::Exit(0)));
+    assert!(marker.exists());
+    assert!(!fx.state.join("nxf/update-read").exists());
+}
+
+/// The server refuses privileged commands, fleet options and incompatible clients.
+#[test]
+fn command_boundary() {
+    let (fx, socket) = machine();
+    for args in [
+        &["hold", "--reason", "x", "--config", "/tmp/x"][..],
+        &["status", "--config=/tmp/x"],
+        &["release", "--config", "/tmp/x"],
+        &["doctor", "--config=/tmp/x"],
+        &["version", "--system", "--config", "/tmp/x"],
+        &["hold"],
+        &["version"],
+        &["install", "/tmp/x"],
+        &["init", "--template", "x"],
+        &["rollout", "--config", "/tmp/x", "--upgrade"],
+        &["auto-update"],
+        &["serve"],
+        &[],
     ] {
         let frames = ask(&socket, &request(args));
         match &frames[..] {
-            [Frame::Refused(said)] => assert_contains(said, why),
+            [Frame::Refused(said)] => assert_contains(
+                said,
+                if args.is_empty() {
+                    "No task is given"
+                } else {
+                    "not allowed on the socket"
+                },
+            ),
             other => panic!("{args:?}: {other:?}"),
         }
     }
@@ -471,6 +523,9 @@ fn one_run_at_a_time() {
         .spawn()
         .unwrap();
     until("the first build", || !fx.nh_calls().is_empty());
+    fx.run(&["status", "--json"]).ok();
+    fx.run(&["hold", "--reason", "maintenance"]).ok();
+    fx.run(&["release"]).ok();
     let second = fx.run(&["build"]);
     assert_eq!(second.code, 1, "{}{}", second.stdout, second.stderr);
     assert_contains(&second.stderr, "Another run is going on");

@@ -89,9 +89,9 @@ impl Drop for Raw {
 fn cannot_reach(path: &Path, err: &std::io::Error) -> String {
     let hint = match err.kind() {
         std::io::ErrorKind::PermissionDenied => {
-            "Only root and the members of the group nxf may run tasks."
+            "Only root and the members of the group nxf may use the socket."
         }
-        _ => "Start nxf.socket, or set NXF_SOCKET= to run the task here.",
+        _ => "Start nxf.socket, or set NXF_SOCKET= for standalone use.",
     };
     format!("cannot reach {}: {err}\n{hint}", path.display())
 }

@@ -10,6 +10,8 @@ pub const FLAKE: &str = "NXF_FLAKE";
 pub const STATE: &str = "NXF_STATE";
 /// Setting: the socket of `nxf serve`, which runs tasks as the user `nxf`; `/run/nxf/nxf.sock` when it exists. Empty: tasks run here.
 pub const SOCKET: &str = "NXF_SOCKET";
+/// Set by the socket server from the kernel's peer credentials.
+pub const CLIENT_UID: &str = "NXF_CLIENT_UID";
 /// Setting: the seconds each hook has to end; 60.
 pub const HOOK_TIMEOUT: &str = "NXF_HOOK_TIMEOUT";
 /// Setting: the seconds ssh has to connect to a machine; 10.
