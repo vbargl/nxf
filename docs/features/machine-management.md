@@ -1,6 +1,6 @@
-# Direct management
+# Machine management
 
-One PC owns its flake, tests changes locally and recovers without the client.
+Edit a machine’s flake, try an upgrade and recover over the local socket or mTLS API.
 
 ## Brief
 
@@ -8,7 +8,7 @@ Operators can manage a PC through its Unix socket or its direct
 [gRPC API](../../proto/machine.proto). Each machine chooses its inputs and
 modules. The agent serializes changes. Opening the editor holds no lock.
 
-### Install trust
+### Set up mutual TLS
 
 Enable the module in the machine configuration before installation.
 
@@ -75,7 +75,7 @@ An independent systemd worker finishes each accepted operation. If the
 connection closes, check `nxf status` before retrying. Repeating an
 upgrade while a trial is pending confirms it.
 
-### Edit
+### Edit configuration and secrets
 
 - `nxf edit` uses `EDITOR` locally. Keep the `-- path#sha --` headers.
   Add a file with `-- path --`. Remove its whole section to delete it.

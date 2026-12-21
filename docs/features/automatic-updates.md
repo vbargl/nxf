@@ -1,7 +1,6 @@
-# Automatic Update
+# Automatic updates
 
-Updating a machine unattended, from the timer, and returning to the previous
-system when the new one is not healthy.
+The timer updates a machine and restores its previous system if health checks fail.
 
 ## Brief
 

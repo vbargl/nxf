@@ -1,7 +1,6 @@
-# Install
+# Local installation
 
-Installing the machine a flake describes, on that machine, from a NixOS
-installer.
+Run `nxf install` from a NixOS installer to install one machine from its flake.
 
 ## Brief
 
@@ -50,7 +49,7 @@ printed on standard output.
 Boundaries:
 
 - It runs on the machine itself. From another computer it is `nxf rollout`;
-  see [Bulk Install](bulk-install.md).
+  see [Fleet installation over SSH](rollout-install.md).
 - It erases the disks that the layout names and asks no question. The checks
   that nxf does not manage the system and that the system runs from memory
   are what keep it from a running system.
@@ -125,6 +124,6 @@ real `nixos-install` or reads the `/proc/mounts` of the machine.
 given.
 
 The installation of real machines through `nxf rollout`, which runs
-`nxf install` on each, is recorded in [Bulk Install](bulk-install.md).
+`nxf install` on each, is recorded in [Fleet installation over SSH](rollout-install.md).
 
 See the [operating documentation](../../README.md#on-the-machine).

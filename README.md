@@ -6,7 +6,7 @@ The machine owns its pins, activation and recovery. See [the machine flake](#nix
 ## Direct management
 
 Enable `services.nxf.api.enable = true` to use the
-[mTLS API](docs/features/management.md). It listens on `127.0.0.1:7443`
+[mTLS API](docs/features/machine-management.md). It listens on `127.0.0.1:7443`
 by default. Set `services.nxf.api.listen` to a reachable interface and
 allow the port on the management network. The module leaves firewall rules
 to the operator. Use `services.nxf.managed = true` without the API for
@@ -29,7 +29,7 @@ nxf config add pc --endpoint https://pc.example.org:7443 \
 nxf status --context pc
 ```
 
-For [planned CA rotation](docs/features/management.md#rotate-certificates),
+For [planned CA rotation](docs/features/machine-management.md#rotate-certificates),
 `services.nxf.api.ca` and `--ca` accept both public CAs in one PEM file.
 
 In managed mode the local `nxf` group has administrator access. The
@@ -279,7 +279,7 @@ hook. These are all outcomes:
 ## Status
 
 For the feature brief and acceptance scenarios, see
-[Shared Builds](docs/features/shared-builds.md).
+[Shared build records](docs/features/build-records.md).
 
 The nh tasks record which committed Git tree produced each system, as a plain
 symlink `/var/lib/nxf/systems/<tree> -> /nix/store/<system>`. The module creates
@@ -290,7 +290,7 @@ lockfile built before an update commits it.
 
 Without a provisioned shared directory, records stay in `<state>/systems`.
 Who creates the shared directory is in the boundaries of
-[Shared Builds](docs/features/shared-builds.md). If shared publication
+[Shared build records](docs/features/build-records.md). If shared publication
 fails, nxf warns and tries the per-user location; record failures do not fail
 a successful build, update or activation. `nxf doctor` reports the destination
 and warns about an inaccessible shared directory.
@@ -607,7 +607,7 @@ then warns and names the lines to add.
 ### On the machine
 
 For the feature brief and acceptance scenarios, see
-[Install](docs/features/install.md).
+[Local installation](docs/features/local-install.md).
 
 ```sh
 nxf init /tmp/machine --template <flake>#<name> --hardware
@@ -639,7 +639,7 @@ on the machine, so a private input needs its credentials in the installer.
 ### From another computer
 
 For the feature brief and acceptance scenarios, see
-[Bulk Install](docs/features/bulk-install.md).
+[Fleet installation over SSH](docs/features/rollout-install.md).
 
 ```sh
 nxf rollout --config hosts.toml --template <flake>#<name> --files ./machines
@@ -717,7 +717,7 @@ in the list, not by its name.
 ### Upgrading machines
 
 For the feature brief and acceptance scenarios, see
-[Bulk Upgrade](docs/features/bulk-upgrade.md).
+[Fleet upgrades over SSH](docs/features/rollout-upgrade.md).
 
 ```sh
 nxf rollout --config hosts.toml --upgrade                 # one machine at a time
@@ -768,7 +768,7 @@ hosts.toml · 3 machines
 ## Automatic updates
 
 For the feature brief and acceptance scenarios, see
-[Automatic Update](docs/features/automatic-update.md).
+[Automatic updates](docs/features/automatic-updates.md).
 
 `nxf-auto-update.timer` starts `nxf-auto-update.service`, which runs
 `nxf auto-update`:
@@ -971,7 +971,7 @@ GC roots in `sources` of its own state. Those roots protect the shared store
 for every user and are not moved or shared. Locked inputs that are kept this
 way need no fetch access for the next user. A mark in `kept` of that state
 lets a build of the same tree skip the copy; its rule is in
-[Shared Builds](docs/features/shared-builds.md). Additional sources fetched at
+[Shared build records](docs/features/build-records.md). Additional sources fetched at
 evaluation time outside `flake.lock` may still need network access or
 credentials, even when build records are shared. Nix's fetcher cache remains
 per-user.
@@ -1114,6 +1114,8 @@ journalctl -u 'nxf@*'                          # who ran which task by hand
 ```
 
 ## Development
+
+The [feature guide](docs/features/README.md) groups acceptance scenarios and tests by task.
 
 ```sh
 nix develop          # Rust, nh, dix, Git, Nix, OpenSSH, util-linux, just and nixfmt

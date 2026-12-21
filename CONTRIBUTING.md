@@ -101,7 +101,7 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 | [src/updates/](src/updates/) | Task execution, automatic updates, policies, hooks, health and results |
 | `proto/machine.proto`, `build.rs` | Wire protocol and code generation |
 | [tests/](tests/) | Integration tests grouped like `src/`, with shared fixtures in `common/` |
-| [docs/decisions/](docs/decisions/), [docs/features/](docs/features/) | Architecture decisions, behavior and acceptance scenarios |
+| [docs/decisions/](docs/decisions/), [feature guide](docs/features/README.md) | Architecture decisions, behavior and acceptance scenarios |
 | [scripts/](scripts/), [.github/workflows/](.github/workflows/) | Release tooling, its tests and CI |
 
 - The version lives in `Cargo.toml`; the package reads it. Releases bump the
@@ -139,6 +139,8 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 
 ## Feature descriptions
 
+Start with the [feature guide](docs/features/README.md) and link new briefs there.
+
 - Keep a short brief for each new or changed feature in
   `docs/features/<feature>.md`, and keep it current when the behaviour
   changes.
@@ -152,7 +154,8 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 - `Existing verification` maps every scenario ID to the test that covers it,
   by name, or says that no automated test covers it. A run by hand is
   recorded with the nxf version and the commit it ran on, and with what was
-  seen.
+  seen. Keep detailed [rollout records](docs/verification/rollout.md) separate
+  and link them from the relevant brief.
 
 ## Commands and tasks
 

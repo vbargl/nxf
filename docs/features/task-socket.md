@@ -1,23 +1,18 @@
-# Task Socket
+# Local task socket
 
-A task that a person starts runs as the user `nxf`, in the environment of the
-service, whoever the person is.
+The Unix socket runs local requests as the service user `nxf`.
 
 ## Brief
 
-A machine has one way to update, build and switch: the one the timer uses,
-as the user `nxf`, with that user's cache, credentials, SSH configuration,
-Git identity and flake. A task started by a person used to run under their own
-account, so the same `nxf update` gave a different result for each person,
-for root and for the timer: it asked for credentials only the service holds,
-or failed where the service succeeds, or the other way round. The group `nxf`
-has no sudo and cannot become the user `nxf` through group membership.
+Local tasks use the same credentials, SSH configuration, Git identity,
+cache and machine flake as the automatic updater. Membership in the
+`nxf` group grants socket access without granting sudo.
 
-The task list below applies to legacy mode. Only managed mode allows
+The task list below applies to standalone mode. Only managed mode allows
 machine requests over this socket. On a managed PC the group can deploy
 arbitrary Nix code and read secrets. Treat members as administrators.
 Individual build and activation tasks are disabled there. See
-[Direct management](management.md).
+[Machine management](machine-management.md).
 
 The module opens the socket `/run/nxf/nxf.sock`, owned by root and the group
 `nxf`, mode `0660`. Each connection starts `nxf@.service`, which runs

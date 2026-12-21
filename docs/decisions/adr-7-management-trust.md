@@ -4,7 +4,7 @@
 
 Additional operators receive individual client certificates. The issuer assigns a role and an expiry at issuance. The agent validates the certificate and authorizes the requested operation according to its role. This trust model applies to both [management connection modes](adr-2-management-connections.md).
 
-During a planned CA rotation, the machine accepts client certificates from both issuers until operators have migrated. Clients can also trust both issuers while the server changes its certificate. The operator explicitly removes the old CA to end the overlap. See [the rotation procedure](../features/management.md#rotate-certificates).
+During a planned CA rotation, the machine accepts client certificates from both issuers until operators have migrated. Clients can also trust both issuers while the server changes its certificate. The operator explicitly removes the old CA to end the overlap. See [the rotation procedure](../features/machine-management.md#rotate-certificates).
 
 Client access normally expires with the certificate. If a credential is compromised, removing trust in its issuing CA after rotation invalidates all certificates from that CA on the updated machines. This accepts the cost of replacing other operators' credentials rather than maintaining per-certificate revocation state. Revisit this choice if individual immediate revocation becomes a requirement.
 

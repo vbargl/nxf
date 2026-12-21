@@ -1,14 +1,16 @@
-Refresh input sources on demand during a manual update.
+# Refreshing flake inputs
+
+Use `--refresh` to check upstream sources before the Nix fetcher cache expires.
 
 ## Brief
 
-An operator updating inputs may need upstream changes immediately instead of
-waiting for Nix's fetcher cache to expire. `nxf update --refresh` and
+In standalone mode, `nxf update --refresh` and
 `nxf upgrade --refresh` pass Nix's `--refresh` to each selected input update.
 The flag can appear before or after task names and works through the task socket.
 
 Boundaries:
 
+- Managed upgrades reject `--refresh`.
 - Without the flag, Nix's normal caching applies; unattended updates are unchanged.
 - Named inputs still limit which inputs are updated.
 - This uses Nix refresh semantics; it neither deletes store paths nor forces

@@ -1,6 +1,6 @@
-# Shared Builds
+# Shared build records
 
-Machine-wide tracking of NixOS build results across users.
+Map a checkout’s Git tree to the NixOS system it produced, across users and the updater.
 
 ## Brief
 

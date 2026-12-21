@@ -1,13 +1,8 @@
-# Bulk Upgrade
+# Fleet upgrades over SSH
 
-Upgrading the machines of a hosts file from another computer, one wave at a
-time.
+Run `nxf rollout --upgrade` on one machine first, then upgrade the rest in batches.
 
 ## Brief
-
-Whoever looks after several machines that nxf manages wants to upgrade them
-now, without waiting for each timer or logging in to each one, and wants a
-bad update to stop at the first machine that shows it.
 
 `nxf rollout --config <file> --upgrade` runs the task `nxf upgrade` on each
 machine over ssh, as `nxf --json upgrade --fleet`, in the order of the machines'
@@ -43,7 +38,7 @@ Boundaries:
   machines get the same input revisions only when upstream did not move in
   between; nxf does not pin revisions across machines.
 - It installs nothing, erases nothing and does not ask; installing is
-  [Bulk Install](bulk-install.md). The install options (`--template`,
+  [Fleet installation over SSH](rollout-install.md). The install options (`--template`,
   `--files`, `--yes`, `--kexec-url`, `--known-hosts`) are refused together
   with `--upgrade`, and so are inputs and `--batch` without it. U6 has the
   texts and the exit statuses.
@@ -119,14 +114,6 @@ checkout, so only the first one finds the new revision.
   `tests/provision/hosts.rs::toml` that machines come in the order of their names. No
   test has two names whose byte order differs from their numeric order.
 
-U1 to U5 and U7 were also run by hand against three Incus NixOS VMs, each
-with its own machine flake, a local Git input changed per machine and SSH as
-root; a broken input made the build fail through an assertion of the
-configuration. That run is recorded in commit eb6f355, where nxf is 0.13.0.
-The record does not name the commit the nxf that ran was built from, and it
-keeps none of the output. The run is not repeatable in CI.
-
-The exit statuses and texts of U6 were seen by hand with nxf 0.13.0, built
-from commit 1905cce, through a mock ssh that was not called.
+[Manual rollout checks](../verification/rollout.md#upgrades) record the versions, environments and observed results.
 
 See the [operating documentation](../../README.md#upgrading-machines).
