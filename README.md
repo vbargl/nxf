@@ -28,6 +28,9 @@ nxf status --endpoint https://pc.example.org:7443 \
   --ca ca.pem --cert admin.pem --key admin-key.pem
 ```
 
+For [planned CA rotation](docs/features/management.md#rotate-certificates),
+`services.nxf.api.ca` and `--ca` accept both public CAs in one PEM file.
+
 In managed mode the local `nxf` group has administrator access. The
 machine rejects individual build and activation tasks through the socket.
 The standalone tasks and SSH fleet tools below remain available for

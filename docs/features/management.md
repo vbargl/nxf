@@ -41,7 +41,34 @@ unit, `reader` or `admin`. Readers can see revisions, a pending trial and
 update outcomes. Admins can read and deploy arbitrary Nix code, including
 explicit secret operations. Treat this as root-equivalent access.
 
-To revoke client trust, replace the CA and distribute new credentials.
+### Rotate certificates
+
+When renewing a client certificate under the same CA, the old and new
+certificates both work until their respective expiry dates.
+
+For a planned CA rotation, use a PEM bundle containing both public CA
+certificates. Keep signing keys offline. Each endpoint still presents
+one identity per connection.
+
+1. Keep the existing server certificate. On the PC, replace the file
+   configured by `services.nxf.api.ca` atomically. For the default path,
+   run these commands as root in `/etc/nxf/pki` with the new CA in `new-ca.pem`.
+
+   ```sh
+   cat ca.pem new-ca.pem > next.pem && mv next.pem ca.pem
+   ```
+
+2. Give each operator both public CAs in their CLI `--ca` file and a new
+   client certificate and key. Check `nxf status` with each new identity.
+   Operators still using only the old CA can connect during this step.
+3. Once all clients trust the new CA, install the new server certificate
+   and matching key. Verify access with the new CA alone.
+4. Remove the old CA from the PC and client bundles. Confirm that an old
+   client certificate fails and a new one works. No timer ends the overlap.
+
+During overlap the old CA still grants access. If it is compromised,
+remove its trust immediately, even if some operators lose access.
+
 The module watches the CA, certificate and key files and restarts the
 listener when they change. A switch can restart or remove it too.
 An independent systemd worker finishes each accepted operation. If the
@@ -120,7 +147,7 @@ Boundaries:
 | M6 | A pending trial | The automatic service starts | Its recorded result is skipped |
 | M7 | New source and secret files | Activation fails | Both disappear from the live checkout |
 | M8 | A mounted installation | Provision trust | The administrator and server chains validate and the signing key remains outside the target |
-| M9 | An upgrade in progress | Replace the client CA | Only the new CA grants access and the accepted upgrade completes |
+| M9 | An upgrade in progress | Rotate the CA with overlap | The upgrade completes, both issuers work during migration and only the new one works afterward |
 | M10 | A retained revision without a build record | Roll back to a mismatched system | No activation occurs |
 
 ## Existing verification

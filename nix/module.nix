@@ -191,6 +191,7 @@ in
       ca = lib.mkOption {
         type = lib.types.str;
         default = "/etc/nxf/pki/ca.pem";
+        description = "Path to a PEM bundle of trusted client CAs. Include both issuers during a planned rotation.";
       };
       cert = lib.mkOption {
         type = lib.types.str;

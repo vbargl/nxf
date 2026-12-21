@@ -106,8 +106,8 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl start nxf-api.service")
     machine.wait_for_open_port(7443)
 
-    def cli(command, role="admin"):
-        return "nxf " + command + f" --endpoint https://localhost:7443 --ca ca.pem --cert {role}.pem --key {role}-key.pem"
+    def cli(command, role="admin", ca="ca.pem"):
+        return "nxf " + command + f" --endpoint https://localhost:7443 --ca {ca} --cert {role}.pem --key {role}-key.pem"
 
     def request(command, role="admin"):
         return json.loads(machine.succeed(pki + cli(command, role)))
@@ -159,23 +159,36 @@ pkgs.testers.runNixOSTest {
     assert json.loads(machine.succeed("cat /etc/nixos/flake.lock"))["nodes"]["nxf"]["locked"]["rev"] == latest
     assert request("status --json", "reader")["lastUpdate"] == ["done", "done"]
 
-    # Rotate client trust during an accepted operation. Keep the server chain.
+    # Overlap both issuers during an accepted operation.
     machine.succeed(pki + "cp ca.pem old-ca.pem")
     machine.succeed(issue + "-subj /CN=rotated -addext basicConstraints=critical,CA:TRUE -keyout rotated.key -out rotated.pem")
     machine.succeed(issue + "-subj /CN=new/OU=reader -CA rotated.pem -CAkey rotated.key -keyout new-key.pem -out new.pem "
                     + "-addext basicConstraints=critical,CA:FALSE -addext extendedKeyUsage=clientAuth")
+    machine.fail(pki + cli("status", "new", "old-ca.pem"))
+    machine.succeed(pki + "cat old-ca.pem rotated.pem > both.pem")
     latest = bump("five")
     machine.succeed("touch /var/lib/nxf/pause")
     machine.succeed(pki + "(" + cli("upgrade --json") + " >/tmp/upgrade.log 2>&1 </dev/null &)")
     machine.wait_until_succeeds("test -e /var/lib/nxf/paused", timeout=20)
-    machine.succeed(pki + "mv rotated.pem ca.pem")
-    def rotated_status(role):
-        return pki + cli("status --json", role).replace("--ca ca.pem", "--ca old-ca.pem")
-    machine.wait_until_succeeds(rotated_status("new"), timeout=20)
-    machine.fail(rotated_status("reader"))
+    machine.succeed(pki + "cp both.pem next.pem && mv next.pem ca.pem")
+    machine.wait_until_succeeds(pki + cli("status", "new", "both.pem"), timeout=20)
+    machine.succeed(pki + cli("status", "reader", "old-ca.pem"))
+    machine.fail(pki + cli("read", "new", "both.pem"))
     machine.succeed("rm /var/lib/nxf/pause")
     machine.wait_until_succeeds(f"grep -q {latest} /etc/nixos/flake.lock && test ! -e /var/lib/nxf/transaction.json", timeout=20)
+    # Clients with both roots can follow the server to the new issuer.
+    machine.succeed(pki + "openssl req -x509 -key server-key.pem -days 1 -subj /CN=localhost "
+                    + "-CA rotated.pem -CAkey rotated.key -out next.pem -addext basicConstraints=critical,CA:FALSE "
+                    + "-addext extendedKeyUsage=serverAuth -addext subjectAltName=DNS:localhost && mv next.pem server.pem")
+    machine.wait_until_succeeds(pki + cli("status", "new", "rotated.pem"), timeout=20)
+    machine.succeed(pki + cli("status", "reader", "both.pem"))
+    machine.fail(pki + cli("status", "new", "old-ca.pem"))
+    # Use the same client trust bundle to isolate withdrawal of the old client CA.
+    machine.succeed(pki + "cp rotated.pem next.pem && mv next.pem ca.pem")
+    machine.wait_until_succeeds(pki + "! " + cli("status", "reader", "both.pem"), timeout=20)
+    machine.wait_until_succeeds(pki + cli("status", "new", "both.pem"), timeout=20)
+    machine.fail(pki + cli("status", "reader", "both.pem"))
     machine.succeed("systemctl stop nxf-api.service")
-    machine.fail(rotated_status("new"))
+    machine.fail(pki + cli("status", "new", "rotated.pem"))
   '';
 }
