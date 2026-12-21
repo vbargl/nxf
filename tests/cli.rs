@@ -24,8 +24,18 @@ fn help() {
     assert_contains(&result.stdout, "Tasks:");
     // The names stand in the column of the labels.
     assert_contains(&result.stdout, "\n  switch    Activate the configuration");
-    assert_contains(&result.stdout, "\n  upgrade   Update each input");
+    assert_eq!(result.stdout.matches("\n  upgrade ").count(), 1);
     assert_contains(&result.stdout, "auto-update");
+    assert_contains(&result.stdout, "Machine:");
+    assert_contains(&result.stdout, "nxf upgrade --try");
+    let fx = fixture();
+    for args in [["upgrade", "--help"], ["help", "upgrade"]] {
+        let help = fx.run(&args);
+        help.ok();
+        assert_contains(&help.stdout, "Usage: nxf upgrade");
+        assert_contains(&help.stdout, "--timeout");
+        assert_contains(&help.stdout, "--endpoint");
+    }
 }
 
 /// Commands refuse an extra word instead of running it as a task: each fails

@@ -41,11 +41,11 @@ fn healthy() {
         );
     }
     assert_eq!(status_of(&result.stdout, "running"), Some("warn"));
-    // The rows are indented like every row, and the names stand in the label column.
+    // Column headings and values line up without ANSI styling.
     assert!(
-        result
-            .stdout
-            .starts_with("  ✓ tools     nix, nh, git and dix are available\n"),
+        result.stdout.starts_with(
+            "CHECK      STATE   MESSAGE\ntools      ok      nix, nh, git and dix are available\n"
+        ),
         "{}",
         result.stdout
     );
@@ -129,7 +129,10 @@ fn configuration() {
     );
     let named = fx.run(&["doctor"]);
     named.ok();
-    assert_contains(&named.stdout, "config    nixosConfigurations.default\n");
+    assert_contains(
+        &named.stdout,
+        "config     ok      nixosConfigurations.default\n",
+    );
 }
 
 /// A read-only checkout fails, as update could not commit.

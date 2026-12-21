@@ -132,7 +132,63 @@ fn roles() {
     );
     let report: Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(report["confirmed"], fx.head());
+    assert!(report.get("rebootRequired").is_none());
+    let plain = fx
+        .command(&[
+            "status",
+            "--endpoint",
+            &endpoint,
+            "--ca",
+            "ca.pem",
+            "--cert",
+            "reader.pem",
+            "--key",
+            "reader.key",
+        ])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    let text = String::from_utf8(plain.stdout).unwrap();
+    assert!(text.starts_with("NODE"));
+    assert!(text.contains(endpoint.trim_start_matches("https://")));
+    assert!(text.contains(&fx.head()[..7]));
+    assert!(text.lines().nth(1).unwrap().ends_with("no"));
     assert!(report.get("files").is_none());
+    // Both actions must target the remote machine, including credentials with spaces.
+    let journal = fx.updater.join("transaction.json");
+    std::fs::create_dir_all(&fx.updater).unwrap();
+    std::fs::write(
+        &journal,
+        json!({
+            "phase":"trial", "deadline":nxf::time::now()+60, "revision":"abcdef012345",
+            "previous":{"revision":fx.head()}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::copy(dir.join("ca.pem"), dir.join("two roots.pem")).unwrap();
+    let trial = fx
+        .command(&[
+            "status",
+            "--endpoint",
+            &endpoint,
+            "--ca",
+            "two roots.pem",
+            "--cert",
+            "admin.pem",
+            "--key",
+            "admin.key",
+        ])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    std::fs::remove_file(journal).unwrap();
+    assert!(trial.status.success());
+    let text = String::from_utf8(trial.stdout).unwrap();
+    for action in ["upgrade", "rollback"] {
+        assert!(text.contains(&format!("nxf {action} --endpoint {endpoint} --ca 'two roots.pem' --cert admin.pem --key admin.key")), "{text}");
+    }
     for name in ["ambiguous", "unknown", "stranger"] {
         assert!(call(name, json!({"op":"status"})).is_err(), "{name}");
     }

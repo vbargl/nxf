@@ -244,13 +244,72 @@ pub fn commands() -> Vec<String> {
         .collect()
 }
 
+fn help() -> clap::Command {
+    let mut text = String::from("Manage NixOS machines and their flakes.\n\nUsage: nxf <command> [options]\n       nxf [options] <task>...\n");
+    for (group, commands) in [
+        (
+            "Machine",
+            &[
+                ("status", "Show running and confirmed revisions"),
+                ("read", "Fetch editable files as JSON"),
+                ("edit", "Edit and apply the machine configuration"),
+                (
+                    "upgrade",
+                    "Update inputs, try a generation or confirm a trial",
+                ),
+                (
+                    "rollback",
+                    "Cancel a trial or restore the previous generation",
+                ),
+                ("doctor", "Check the local installation"),
+                ("version", "Show the client version or running revision"),
+            ][..],
+        ),
+        (
+            "Automation",
+            &[
+                ("hold", "Pause automatic updates"),
+                ("release", "Resume automatic updates"),
+                ("auto-update", "Run the scheduled update now"),
+            ][..],
+        ),
+        (
+            "Provisioning",
+            &[
+                ("init", "Create a machine flake from a template"),
+                ("install", "Install a local machine"),
+                ("rollout", "Install or upgrade a fleet over SSH"),
+                ("api", "Serve the machine API over mutual TLS"),
+            ][..],
+        ),
+    ] {
+        text.push_str(&format!("\n{group}:\n"));
+        for (command, about) in commands {
+            text.push_str(&format!("  {command:<15}{about}\n"));
+        }
+    }
+    text.push_str("\nExamples:\n  nxf status --detailed\n  nxf upgrade --try --timeout 2m\n  nxf upgrade\n  nxf update nixpkgs home-manager\n\n");
+    text.push_str(&task_list());
+    text.push_str(
+        "  Standalone upgrade runs update and switch. Managed upgrades support trials.\n",
+    );
+    text.push_str(
+        "\nOptions: --json   --dry-run   --refresh\nUse nxf <command> --help for command options.",
+    );
+    Cli::command().override_help(text)
+}
+
 fn task_list() -> String {
-    let mut list = String::from("Tasks:\n");
-    for task in tasks::defined() {
+    let mut list = String::from("Standalone Tasks:\n");
+    for task in tasks::defined().into_iter().filter(|task| !task.shortcut) {
         list.push_str(&format!(
             "  {:<width$}{}\n",
             task.name,
-            task.description,
+            task.description
+                .split(". ")
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('.'),
             width = output::LABEL
         ));
     }
@@ -306,7 +365,7 @@ fn run_tasks(args: RunArgs) -> ExitCode {
         return fail("Fleet mode requires upgrade", args.json);
     }
     if args.words.is_empty() {
-        let mut help = Cli::command().after_help(task_list());
+        let mut help = help();
         let _ = help.print_help();
         return ExitCode::SUCCESS;
     }
@@ -638,6 +697,10 @@ pub fn main() -> ExitCode {
     let first = std::env::args().nth(1).unwrap_or_default();
     // A command line that clap refuses has no parsed flag: look for the word.
     let refused_json = std::env::args().any(|arg| arg == "--json");
+    if first == "help" && std::env::args().nth(2).as_deref() == Some("upgrade") {
+        let _ = Upgrade::command().print_help();
+        return ExitCode::SUCCESS;
+    }
     if first == "upgrade" && crate::management::use_upgrade() {
         let args = match Upgrade::try_parse_from(std::env::args().skip(1)) {
             Ok(args) => args,
@@ -655,7 +718,7 @@ pub fn main() -> ExitCode {
             Err(error) => refuse(error, refused_json),
         };
     }
-    let cli = Cli::command().after_help(task_list());
+    let cli = help();
     let matches = match cli.try_get_matches() {
         Ok(matches) => matches,
         Err(error) => return refuse(error, refused_json),

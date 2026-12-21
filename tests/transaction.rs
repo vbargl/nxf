@@ -72,6 +72,46 @@ fn trial(fx: &Fixture) -> Value {
     call(fx, json!({"op":"upgrade","timeout":120,"inputs":["a"]})).unwrap()
 }
 
+#[test]
+fn terminal_trial_and_rollback() {
+    let fx = machine().with("NXF_MANAGED", "1").with("NO_COLOR", "1");
+    let previous = fx.head();
+    let pending = trial(&fx);
+    let status = fx.run(&["status"]);
+    status.ok();
+    for label in [
+        "CANDIDATE",
+        "CONFIRMED",
+        "DEADLINE",
+        "nxf upgrade",
+        "nxf rollback",
+        &previous[..7],
+        &pending["revision"].as_str().unwrap()[..7],
+    ] {
+        common::assert_contains(&status.stdout, label);
+    }
+    common::assert_lacks(&status.stdout, "\x1b");
+    common::assert_lacks(&status.stdout, "Changes when switched");
+    let narrow = fx.terminal(60, &["status"]);
+    narrow.ok();
+    let deadline = narrow
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("  DEADLINE   "))
+        .expect("deadline below narrow row");
+    assert!(deadline.ends_with(" UTC"), "{deadline}");
+    common::assert_contains(&status.stdout, deadline);
+    let result = fx.run(&["rollback"]);
+    result.ok();
+    common::assert_contains(&result.stdout, "OPERATION");
+    common::assert_contains(&result.stdout, "reverted");
+    common::assert_contains(&result.stdout, &previous[..7]);
+    let result = fx.run(&["upgrade", "a"]);
+    result.ok();
+    common::assert_contains(&result.stdout, "confirmed");
+    common::assert_contains(&result.stdout, &fx.head()[..7]);
+}
+
 /// Never pair a different checkout with a running system, with or without a record.
 #[test]
 fn mismatched_running() {

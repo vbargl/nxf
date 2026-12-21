@@ -115,6 +115,7 @@ fn dispatch(input: &str) -> Result<Vec<u8>, String> {
 
 async fn worker(request: Value) -> Answer {
     let status_only = request["op"] == "status";
+    let trial = !request["timeout"].is_null();
     let output = tokio::task::spawn_blocking(move || dispatch(&request.to_string()))
         .await
         .map_err(|_| Status::internal("Machine worker stopped"))?
@@ -125,7 +126,19 @@ async fn worker(request: Value) -> Answer {
                 e
             })
         })?;
-    Ok(Response::new(Reply { json: output }))
+    let mut reply = Response::new(Reply { json: output });
+    if status_only || trial {
+        let reboot = if crate::nixos::reboot_required() {
+            "yes"
+        } else {
+            "no"
+        };
+        reply.metadata_mut().insert(
+            "nxf-reboot",
+            tonic::metadata::MetadataValue::from_static(reboot),
+        );
+    }
+    Ok(reply)
 }
 
 #[tonic::async_trait]
@@ -276,7 +289,13 @@ pub fn call(
                 _ => return Err("Unknown management operation".into()),
             }
             .map_err(|e| format!("{}: {}", e.code(), e.message()))?;
-            serde_json::from_slice(&reply.into_inner().json)
-                .map_err(|e| format!("Invalid management response: {e}"))
+            let mut value: Value = serde_json::from_slice(&reply.get_ref().json)
+                .map_err(|e| format!("Invalid management response: {e}"))?;
+            if request["display"] == true {
+                if let Some(reboot) = reply.metadata().get("nxf-reboot") {
+                    value["rebootRequired"] = json!(reboot == "yes");
+                }
+            }
+            Ok(value)
         })
 }

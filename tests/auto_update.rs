@@ -229,10 +229,7 @@ fn shared_state() {
         system
     );
     fx.unset("NXF_STATE");
-    assert_contains(
-        &fx.run(&["status"]).stdout,
-        "Running system matches the checkout (",
-    );
+    assert_contains(&fx.run(&["status"]).stdout, "ready   ");
 }
 
 /// A manual build is visible to the service, which skips nh for the running tree.

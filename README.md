@@ -37,6 +37,18 @@ The standalone tasks and SSH fleet tools below remain available for
 existing installations. The managed workflow adds a required `nxf` input
 and stages changes together before activation.
 
+`nxf status` shows the running and confirmed revisions side by side.
+
+```text
+NODE    STATE   RUNNING   CONFIRMED   REBOOT
+saber   ready   7f7df1f   7f7df1f     no
+```
+
+During a trial the table shows the candidate, the confirmed revision and
+the deadline in the client's time zone. A dash means information is
+unavailable. Use `--detailed` locally for store paths and package changes.
+Use `--json` for scripts. `nxf read` always returns JSON.
+
 `nxf` is the Rust successor of `glue` from `vbargl/nixfiles`.
 
 | Command | Action |
@@ -427,9 +439,13 @@ nxf release --config hosts.toml
 ```
 hosts.toml · 3 machines
 
-  ✓ node-1    75821d9f0c1a  updated 2 hours ago
-  ! node-2    75821d9f0c1a  updated 2 hours ago  restart needed
-  ! node-3    41c0a7e33b02  updated 3 days ago  held: bad update (until 2030-01-31 18:00)
+NODE     STATE       RUNNING   CONFIRMED   LAST UPDATE
+node-1   ready       75821d9   75821d9     2 hours ago
+node-2   attention   75821d9   75821d9     2 hours ago
+node-3   attention   41c0a7e   41c0a7e     3 days ago
+
+  ! node-2    restart needed
+  ! node-3    held: bad update (until 2030-01-31 18:00)
 
 ! 2 of 3 machines need attention
 ```

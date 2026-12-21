@@ -10,10 +10,13 @@ pub struct Target {
     #[arg(long, requires_all=["ca","cert","key"])]
     pub endpoint: Option<String>,
     #[arg(long, requires = "endpoint")]
+    /// PEM bundle of trusted server CAs.
     ca: Option<PathBuf>,
     #[arg(long, requires = "endpoint")]
+    /// Client certificate in PEM format.
     cert: Option<PathBuf>,
     #[arg(long, requires = "endpoint")]
+    /// Private key matching the client certificate.
     key: Option<PathBuf>,
 }
 
@@ -37,31 +40,155 @@ impl Target {
     }
 
     pub fn run(&self, request: Value, json: bool) -> Result<bool, String> {
-        show(self.call(&request)?, json)
+        let mut request = request;
+        if !json && (request["op"] == "status" || !request["timeout"].is_null()) {
+            request["display"] = json!(true);
+        }
+        self.show(
+            self.call(&request)?,
+            json,
+            request["op"].as_str().unwrap_or_default(),
+        )
     }
 
     pub fn edit(&self, secrets: Vec<String>, force: bool, json: bool) -> Result<bool, String> {
-        show(edit::interactive(secrets, force, |r| self.call(r))?, json)
+        self.show(
+            edit::interactive(secrets, force, |r| self.call(r))?,
+            json,
+            "edit",
+        )
     }
-}
 
-fn show(value: Value, json: bool) -> Result<bool, String> {
-    if !json && value["message"].is_string() {
-        output::line(value["message"].as_str().unwrap_or_default());
-        if let Some(deadline) = value["deadline"].as_u64() {
-            output::fact("Deadline", &crate::time::shown(deadline));
-            output::fact("Candidate", value["revision"].as_str().unwrap_or_default());
-            output::fact(
-                "Confirmed",
-                value["previous"]["revision"].as_str().unwrap_or_default(),
+    fn node(&self) -> String {
+        self.endpoint
+            .as_deref()
+            .map(|url| url.trim_start_matches("https://").to_owned())
+            .unwrap_or_else(crate::nixos::hostname)
+    }
+
+    fn show(&self, value: Value, json: bool, op: &str) -> Result<bool, String> {
+        if json {
+            output::data(&serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?);
+        } else if op == "status" {
+            self.status(&value);
+            if let Some(results) = value["lastUpdate"].as_array() {
+                let outcomes: Vec<_> = results.iter().filter_map(Value::as_str).collect();
+                if !outcomes.is_empty() {
+                    output::line("");
+                    output::fact_in(
+                        14,
+                        "Last update",
+                        &crate::text::strip_controls(&crate::text::plain(&outcomes.join(", "))),
+                    );
+                }
+            }
+        } else if value["phase"] == "trial" {
+            self.trial(&value, &value["previous"]["revision"]);
+            if value["rebootRequired"] == true
+                || (self.endpoint.is_none() && crate::nixos::reboot_required())
+            {
+                output::attention("Restart needed after confirmation");
+            }
+        } else {
+            let state = if value["changed"] == false || value["unchanged"] == true {
+                "unchanged"
+            } else if value["reverted"] == true {
+                "reverted"
+            } else if op == "rollback" {
+                "rolled back"
+            } else {
+                "confirmed"
+            };
+            output::table(
+                ["NODE", "OPERATION", "STATE", "REVISION"],
+                &[[&self.node(), op, state, &revision(&value["revision"])]],
             );
         }
-    } else {
-        output::data(&serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?);
+        Ok(true)
     }
-    Ok(true)
+
+    pub(crate) fn status(&self, value: &Value) {
+        let pending = &value["pending"];
+        let running = &value["running"];
+        let confirmed = &value["confirmed"];
+        if pending["phase"] == "trial" {
+            self.trial(pending, confirmed);
+            if self.endpoint.is_some() && value["rebootRequired"] == true {
+                output::attention("Restart needed after confirmation");
+            }
+            return;
+        }
+        let state = pending["phase"].as_str().unwrap_or_else(|| {
+            if value["dirty"] == true {
+                "dirty"
+            } else if running.is_null() || confirmed.is_null() {
+                "unknown"
+            } else if running == confirmed {
+                "ready"
+            } else {
+                "different"
+            }
+        });
+        let reboot = match value["rebootRequired"].as_bool() {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "-",
+        };
+        output::table(
+            ["NODE", "STATE", "RUNNING", "CONFIRMED", "REBOOT"],
+            &[[
+                &self.node(),
+                state,
+                &revision(running),
+                &revision(confirmed),
+                reboot,
+            ]],
+        );
+    }
+
+    fn trial(&self, trial: &Value, confirmed: &Value) {
+        let deadline = trial["deadline"]
+            .as_u64()
+            .map(crate::time::deadline)
+            .unwrap_or_else(|| "-".into());
+        output::table(
+            ["NODE", "STATE", "CANDIDATE", "CONFIRMED", "DEADLINE"],
+            &[[
+                &self.node(),
+                "trial",
+                &revision(&trial["revision"]),
+                &revision(confirmed),
+                &deadline,
+            ]],
+        );
+        output::line("");
+        let mut flags = String::new();
+        if let (Some(url), Some(ca), Some(cert), Some(key)) =
+            (&self.endpoint, &self.ca, &self.cert, &self.key)
+        {
+            for (name, arg) in [
+                ("endpoint", url.as_str()),
+                ("ca", &ca.to_string_lossy()),
+                ("cert", &cert.to_string_lossy()),
+                ("key", &key.to_string_lossy()),
+            ] {
+                flags.push_str(&format!(" --{name} {}", crate::ssh::quoted(arg)));
+            }
+        }
+        output::line("Confirm before the deadline or the previous system will be restored.");
+        output::fact("Confirm", &format!("nxf upgrade{flags}"));
+        output::fact("Cancel", &format!("nxf rollback{flags}"));
+    }
 }
 
+pub(crate) fn revision(value: &Value) -> String {
+    value
+        .as_str()
+        .map(|s| s.chars().take(7).collect())
+        .unwrap_or_else(|| "-".into())
+}
+
+/// Update selected flake inputs or confirm the current trial.
 #[derive(clap::Parser)]
 #[command(name = "nxf upgrade", bin_name = "nxf upgrade")]
 pub struct Upgrade {
@@ -74,7 +201,9 @@ pub struct Upgrade {
     #[arg(long, requires = "trial")]
     timeout: Option<String>,
     #[arg(long)]
+    /// Print the result as JSON.
     pub json: bool,
+    /// Input names. Omit to update all inputs or confirm a pending trial.
     inputs: Vec<String>,
 }
 
@@ -106,7 +235,15 @@ pub fn use_upgrade() -> bool {
         && args.iter().any(|a| {
             matches!(
                 a.split('=').next(),
-                Some("--try" | "--timeout" | "--endpoint" | "--ca" | "--cert" | "--key")
+                Some(
+                    "-h" | "--help"
+                        | "--try"
+                        | "--timeout"
+                        | "--endpoint"
+                        | "--ca"
+                        | "--cert"
+                        | "--key"
+                )
             )
         })
 }

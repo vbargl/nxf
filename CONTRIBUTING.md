@@ -212,6 +212,11 @@ The existing SSH workflow remains available for legacy fleets and installers.
 
 ## Output
 
+- For status, diagnostics and machine operations use `output::table`.
+  Put the target first, use uppercase headers and spell out the state.
+  Keep JSON independent of terminal formatting. Preserve the target when
+  offering commands to confirm or cancel a remote trial.
+
 - Four levels, each with one indentation and one style: the outcome (column
   0, bold and coloured, once, last), phase and section headings (column 0,
   bold), facts (indented by 2, plain), and support (muted). Use the functions

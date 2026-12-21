@@ -381,36 +381,34 @@ pub fn report(options: &Options) -> Result<(), String> {
         return Ok(());
     }
 
-    if let Some(trial) = pending {
-        output::attention(
-            trial["message"]
-                .as_str()
-                .unwrap_or("Machine change pending"),
-        );
-        if let Some(deadline) = trial["deadline"].as_u64() {
-            output::fact("Deadline", &crate::time::shown(deadline));
-            output::fact("Candidate", trial["revision"].as_str().unwrap_or_default());
-            output::fact(
-                "Confirmed",
-                trial["previous"]["revision"].as_str().unwrap_or_default(),
-            );
-        }
-    }
-    let running = status.running.to_string_lossy();
-    if status.matches {
-        output::verdict("Running system matches the checkout", &running, true);
-    } else if status.tree.is_none() {
-        output::verdict("Checkout has uncommitted changes", &running, false);
-        output::note("Commit them to compare with the running system.");
-    } else if status.running_trees.is_empty() && status.built.is_none() {
-        output::verdict(
-            "Cannot compare the running system with the checkout",
-            &running,
-            false,
-        );
-        output::note("No build record identifies the running system or the checkout.");
+    let compact = !options.detailed && !options.checkedout;
+    if compact || pending.is_some() {
+        let confirmed = pending
+            .as_ref()
+            .and_then(|p| p["previous"]["revision"].as_str())
+            .map(str::to_owned)
+            .or_else(|| git::head(dir).ok());
+        crate::management::Target::default().status(&json!({
+            "running":running_commit, "confirmed":confirmed, "pending":pending,
+            "dirty":status.tree.is_none(), "rebootRequired":nixos::reboot_required(),
+        }));
     } else {
-        output::verdict("Running system differs from the checkout", &running, false);
+        let running = status.running.to_string_lossy();
+        if status.matches {
+            output::verdict("Running system matches the checkout", &running, true);
+        } else if status.tree.is_none() {
+            output::verdict("Checkout has uncommitted changes", &running, false);
+            output::note("Commit them to compare with the running system.");
+        } else if status.running_trees.is_empty() && status.built.is_none() {
+            output::verdict(
+                "Cannot compare the running system with the checkout",
+                &running,
+                false,
+            );
+            output::note("No build record identifies the running system or the checkout.");
+        } else {
+            output::verdict("Running system differs from the checkout", &running, false);
+        }
     }
     if nixos::reboot_required() {
         output::attention("Restart needed: the kernel or initrd changed since the machine booted");
@@ -428,7 +426,29 @@ pub fn report(options: &Options) -> Result<(), String> {
         ));
     }
 
-    if options.detailed || !options.checkedout {
+    if compact {
+        if let Some(lock) = &running_lock {
+            if pending.is_none() || !options.inputs.is_empty() {
+                let inputs = flake::input_rows(lock, &options.inputs, Some(&status.lock));
+                if !inputs.is_empty() {
+                    output::line("");
+                    let rows: Vec<_> = inputs
+                        .iter()
+                        .map(|r| {
+                            [
+                                r.name.as_str(),
+                                r.rev.as_str(),
+                                r.change.as_deref().unwrap_or(&r.url),
+                            ]
+                        })
+                        .collect();
+                    output::table(["INPUT", "REVISION", "SOURCE / CHANGE"], &rows);
+                }
+            }
+        } else if pending.is_none() {
+            output::note("No running revision recorded. See nxf status --detailed.");
+        }
+    } else if options.detailed {
         output::section("Running", "");
         match (&running_commit, &running_lock) {
             (Some(commit), Some(lock)) => {
@@ -476,7 +496,7 @@ pub fn report(options: &Options) -> Result<(), String> {
         input_table(&status.lock, &options.inputs, None);
     }
 
-    if !status.matches && status.tree.is_some() {
+    if pending.is_none() && !status.matches && status.tree.is_some() {
         output::section("Changes when switched", "");
         match &status.built {
             Some(built) if options.detailed => {

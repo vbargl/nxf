@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::env;
 use crate::hosts::{self, Host};
-use crate::output::{self, Mark, Style};
+use crate::output::{self, Mark};
 use crate::results::{self, Kind, Machine, Outcome, Refusal, Saved, State};
 use crate::ssh::{self, Link, Trust};
 use crate::tasks::UPDATE;
@@ -184,38 +184,85 @@ pub fn status(file: &Path, as_json: bool) -> Result<bool, String> {
 
     let width = header(file, hosts);
     let mut attentive = 0;
+    let mut rows = Vec::new();
+    let mut notes = Vec::new();
     for (reply, answer) in &answers {
         let name = &reply.host.name;
         match answer {
-            Err(error) => output::row(Mark::Failed, &format!("{name:<width$}{error}")),
-            Ok(status) => {
-                let revision = status["revision"]
-                    .as_str()
-                    .map_or("unknown".to_string(), output::revision);
-                let updated = match status["lastUpdate"]["time"].as_u64() {
-                    Some(time) => format!("updated {}", time::age(time)),
-                    None => "no automatic update yet".to_string(),
-                };
-                let notes = attention(status);
-                let mark = if notes.is_empty() {
-                    Mark::Done
-                } else {
-                    attentive += 1;
-                    Mark::Attention
-                };
-                let mut text = format!(
-                    "{name:<width$}{revision:<shown$}  {}",
-                    output::dim(&updated),
-                    shown = output::REVISION
-                );
-                if !notes.is_empty() {
-                    text.push_str(&format!(
-                        "  {}",
-                        output::styled(&notes.join(", "), Style::Yellow)
-                    ));
-                }
-                output::row(mark, &text);
+            Err(error) => {
+                rows.push([
+                    name.clone(),
+                    "error".into(),
+                    "-".into(),
+                    "-".into(),
+                    "-".into(),
+                ]);
+                notes.push((Mark::Failed, name, error.clone()));
             }
+            Ok(status) => {
+                let pending = &status["pending"];
+                let mut reasons = attention(status);
+                if let Some(deadline) = pending["deadline"]
+                    .as_u64()
+                    .filter(|_| pending["phase"] == "trial")
+                {
+                    reasons.insert(0, format!("confirm before {}", time::deadline(deadline)));
+                }
+                let state = pending["phase"].as_str().unwrap_or(if reasons.is_empty() {
+                    "ready"
+                } else {
+                    "attention"
+                });
+                if state != "ready" {
+                    attentive += 1;
+                }
+                if !reasons.is_empty() {
+                    notes.push((Mark::Attention, name, reasons.join(", ")));
+                }
+                let running = if state == "trial" {
+                    &pending["revision"]
+                } else {
+                    &status["revision"]
+                };
+                let confirmed = if !pending.is_null() {
+                    &pending["previous"]["revision"]
+                } else if status["matches"] == true {
+                    &status["revision"]
+                } else {
+                    &Value::Null
+                };
+                let updated = status["lastUpdate"]["time"]
+                    .as_u64()
+                    .map(time::age)
+                    .unwrap_or_else(|| "-".into());
+                rows.push([
+                    name.clone(),
+                    state.into(),
+                    crate::management::revision(running),
+                    crate::management::revision(confirmed),
+                    updated,
+                ]);
+            }
+        }
+    }
+    let cells: Vec<_> = rows
+        .iter()
+        .map(|row| row.each_ref().map(String::as_str))
+        .collect();
+    output::table(
+        ["NODE", "STATE", "RUNNING", "CONFIRMED", "LAST UPDATE"],
+        &cells,
+    );
+    if !notes.is_empty() {
+        output::line("");
+        for (mark, name, note) in notes {
+            output::row(
+                mark,
+                &format!(
+                    "{name:<width$}{}",
+                    crate::text::strip_controls(&plain(&note))
+                ),
+            );
         }
     }
     let total = hosts.len();

@@ -239,6 +239,59 @@ pub fn dim(text: &str) -> String {
     styled(text, Style::Dimmed)
 }
 
+/// Compute terminal cell widths before adding color. A peer cannot inject escapes.
+pub fn table<const N: usize>(headers: [&str; N], rows: &[[&str; N]]) {
+    use unicode_width::UnicodeWidthStr;
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| row.map(|s| crate::text::strip_controls(&strip_ansi(s))))
+        .collect();
+    let mut widths = headers.map(str::len);
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.as_str().width());
+        }
+    }
+    // Keep a narrow terminal readable without clipping deadlines or node names.
+    // Redirected output always uses the full set of columns.
+    let mut visible = N;
+    if capable_terminal() {
+        let available = columns();
+        while visible > 1 && widths[..visible].iter().sum::<usize>() + 3 * (visible - 1) > available
+        {
+            visible -= 1;
+        }
+    }
+    let render = |cells: [&str; N], heading: bool| {
+        let mut line = String::new();
+        for (i, cell) in cells.into_iter().take(visible).enumerate() {
+            let style = match (headers[i], cell) {
+                _ if heading => Some(Style::Bold),
+                ("STATE", "ready" | "confirmed" | "unchanged" | "ok") => Some(Style::Green),
+                ("STATE", "failed" | "error") => Some(Style::RedBold),
+                ("STATE", _) | ("REBOOT", "yes") => Some(Style::Yellow),
+                _ => None,
+            };
+            if let Some(style) = style {
+                line.push_str(&styled(cell, style));
+            } else {
+                line.push_str(cell);
+            }
+            if i + 1 < visible {
+                line.push_str(&" ".repeat(widths[i] - cell.width() + 3));
+            }
+        }
+        self::line(line.trim_end());
+    };
+    render(headers, true);
+    for row in &rows {
+        render(row.each_ref().map(String::as_str), false);
+        for i in visible..N {
+            fact_in(headers[i].len() + 3, headers[i], &row[i]);
+        }
+    }
+}
+
 fn indented(stderr: bool, indent: usize, text: &str) {
     emit(stderr, &format!("{:indent$}{text}\n", ""));
 }

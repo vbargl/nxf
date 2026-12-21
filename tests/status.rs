@@ -226,6 +226,17 @@ fn matches() {
     for flags in [&[][..], &["--checkedout"], &["--detailed"]] {
         let result = fx.run(&[&["status"], flags].concat());
         result.ok();
+        if flags.is_empty() {
+            assert!(result.stdout.starts_with("NODE"));
+            assert_contains(&result.stdout, "STATE   RUNNING   CONFIRMED   REBOOT");
+            assert_contains(
+                &result.stdout,
+                &format!("ready   {0}   {0}", &fx.head()[..7]),
+            );
+            assert_contains(&result.stdout, "INPUT   REVISION");
+            assert_lacks(&result.stdout, system.to_str().unwrap());
+            continue;
+        }
         assert_contains(
             &result.stdout,
             &format!("  Flake     {} init", fx.short_head()),
@@ -257,10 +268,7 @@ fn updater() {
     let systems = fx.updater.join("systems");
     std::fs::create_dir_all(&systems).unwrap();
     std::os::unix::fs::symlink(system, systems.join(fx.tree())).unwrap();
-    assert_contains(
-        &fx.run(&["status"]).stdout,
-        "Running system matches the checkout (",
-    );
+    assert_contains(&fx.run(&["status"]).stdout, "ready   ");
 }
 
 /// Status shows input changes and the build diff.
@@ -278,24 +286,11 @@ fn diff() {
     result.ok();
     assert_contains(
         &result.stdout,
-        &format!(
-            "\n  a         {before}  → {} in the checkout",
-            fx.short("a")
-        ),
+        &format!("\na       {before}   → {} in the checkout", fx.short("a")),
     );
 
-    let lines: Vec<&str> = result.stdout.lines().take(2).collect();
-    assert_eq!(
-        lines,
-        [
-            format!(
-                "! Running system differs from the checkout ({})",
-                built.one.display()
-            )
-            .as_str(),
-            ""
-        ]
-    );
+    assert_contains(&result.stdout, "different   ");
+    assert_contains(&result.stdout, &fx.head()[..7]);
     assert_contains(
         &result.stdout,
         "\nChanges when switched\n  Packages  1 added, 1 removed\n  Size      ",
@@ -438,7 +433,8 @@ fn reads_tree_once() {
 fn unknown_system() {
     let system = &fake_systems().one;
     let fx = fixture().with("NXF_SYSTEM", system);
-    let result = fx.run(&["status"]);
+    assert_contains(&fx.run(&["status"]).stdout, "unknown   -");
+    let result = fx.run(&["status", "--detailed"]);
     result.ok();
     assert_contains(
         &result.stdout,
@@ -479,12 +475,12 @@ fn same_system_several_commits() {
         commit(&fx.checkout, &format!("comment {number}"));
         fx.record_build(system);
     }
-    let result = fx.run(&["status"]);
+    let result = fx.run(&["status", "--detailed"]);
     assert_contains(&result.stdout, "comment 2 (");
     assert_contains(&result.stdout, "Running system matches the checkout (");
     append(&file, "# comment 3\n");
     commit(&fx.checkout, "comment 3");
-    let later = fx.run(&["status"]);
+    let later = fx.run(&["status", "--detailed"]);
     assert_contains(&later.stdout, "comment 2 (");
     assert_contains(&later.stdout, "differs from the checkout");
 }
@@ -501,7 +497,7 @@ fn same_system_prefers_checkout() {
     commit(&fx.checkout, "newer elsewhere");
     fx.record_build(system);
     git(&fx.checkout, &["switch", "--quiet", "main"]);
-    let result = fx.run(&["status"]);
+    let result = fx.run(&["status", "--detailed"]);
     assert_contains(&result.stdout, " init (");
     assert_contains(&result.stdout, "Running system matches the checkout (");
 }

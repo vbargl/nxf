@@ -4,7 +4,6 @@ use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::output::Mark;
 use crate::state::Tree;
 use crate::status::system_commit;
 use crate::{env, flake, git, nixos, output, state};
@@ -268,20 +267,20 @@ fn checks() -> Vec<Check> {
     results
 }
 
-/// Prints one row for each check. Only the state has colour; what passed is
-/// supporting text, what did not stands out.
+/// Results and their evidence stay aligned even without color.
 pub fn print(results: &[Check]) {
-    for result in results {
-        let (mark, message) = match result.level {
-            Level::Ok => (Mark::Done, output::dim(&result.message)),
-            Level::Warn => (Mark::Attention, result.message.clone()),
-            Level::Fail => (Mark::Failed, result.message.clone()),
-        };
-        output::row(
-            mark,
-            &format!("{:<width$}{message}", result.name, width = output::LABEL),
-        );
-    }
+    let rows: Vec<_> = results
+        .iter()
+        .map(|result| {
+            let state = match result.level {
+                Level::Ok => "ok",
+                Level::Warn => "warn",
+                Level::Fail => "failed",
+            };
+            [result.name, state, result.message.as_str()]
+        })
+        .collect();
+    output::table(["CHECK", "STATE", "MESSAGE"], &rows);
 }
 
 fn counted(count: usize, noun: &str) -> String {

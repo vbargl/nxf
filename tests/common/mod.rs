@@ -672,7 +672,16 @@ pub fn pair(task: &str, outcome: &str) -> (String, String) {
 pub fn status_of(output: &str, check: &str) -> Option<&'static str> {
     output.lines().find_map(|line| {
         let mut columns = line.split_whitespace();
-        let status = match columns.next()? {
+        let first = columns.next()?;
+        if first == check {
+            return match columns.next()? {
+                "ok" => Some("ok"),
+                "warn" => Some("warn"),
+                "failed" => Some("fail"),
+                _ => None,
+            };
+        }
+        let status = match first {
             "✓" => "ok",
             "!" => "warn",
             "✗" => "fail",

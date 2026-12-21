@@ -120,17 +120,17 @@ fn status() {
     .unwrap();
     let result = set.run(&["status"]);
     result.ok();
-    let short = &set.fx.head()[..12];
+    let short = &set.fx.head()[..7];
     assert_contains(&result.stdout, &format!("{} · 3 machines\n\n", set.file));
     assert_contains(
         &result.stdout,
-        &format!("\n  ✓ node-1    {short}  updated 2 hours ago\n"),
+        &format!("\nnode-1   ready       {short}   {short}     2 hours ago\n"),
     );
     assert_contains(
         &result.stdout,
-        "\n  ! node-2    unknown       no automatic update yet  held: release week, checkout is not what runs\n",
+        "\n  ! node-2    held: release week, checkout is not what runs\n",
     );
-    assert_contains(&result.stdout, "\n  ! node-3    unknown ");
+    assert_contains(&result.stdout, "\nnode-3   attention   -");
     assert!(
         result
             .stdout
@@ -280,7 +280,7 @@ fn up_to_date() {
     }
     let result = set.run(&["status"]);
     result.ok();
-    assert_contains(&result.stdout, "\n  ✓ node-3    ");
+    assert_contains(&result.stdout, "\nnode-3   ready   ");
     assert!(
         result.stdout.ends_with("\n\n✓ 3 machines up to date\n"),
         "{}",
@@ -301,15 +301,32 @@ fn attention() {
     );
     let result = set.run(&["status"]);
     result.ok();
+    assert_contains(&result.stdout, "node-2   attention   0123456");
     let row = result
         .stdout
         .lines()
-        .find(|line| line.starts_with("  ! node-2    0123456789ab  updated "))
+        .find(|line| line.starts_with("  ! node-2    "))
         .expect("the row of node-2");
     assert!(
-        row.ends_with(" days ago  restart needed, held: freeze (until 2100-01-01 00:00), failed its health check, last update failed, uncommitted changes"),
+        row.ends_with("restart needed, held: freeze (until 2100-01-01 00:00), failed its health check, last update failed, uncommitted changes"),
         "{row}"
     );
+}
+
+#[test]
+fn pending_trial() {
+    let set = machines();
+    set.answers("node-1",r#"echo '{"pending":{"phase":"trial","deadline":4102444800,"revision":"abcdeff1234","previous":{"revision":"aaaaaaa8888"}}}'"#);
+    set.answers(
+        "node-2",
+        r#"echo '{"pending":{"phase":"confirming","deadline":4102444800}}'"#,
+    );
+    let status = set.run(&["status"]);
+    status.ok();
+    assert_contains(&status.stdout, "trial");
+    assert_contains(&status.stdout, "abcdeff   aaaaaaa");
+    assert_contains(&status.stdout, "confirming");
+    assert_eq!(status.stdout.matches("confirm before").count(), 1);
 }
 
 /// `version --system` asks every machine for the flake commit it runs; a

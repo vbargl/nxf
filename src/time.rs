@@ -29,7 +29,15 @@ pub fn parse(text: &str) -> Result<u64, String> {
 
 /// A time for people, in the local time zone.
 pub fn shown(time: u64) -> String {
-    process::capture(Command::new("date").args(["--date", &format!("@{time}"), "+%Y-%m-%d %H:%M"]))
+    format_time(time, "+%Y-%m-%d %H:%M")
+}
+
+pub fn deadline(time: u64) -> String {
+    format_time(time, "+%Y-%m-%d %H:%M:%S %Z")
+}
+
+fn format_time(time: u64, format: &str) -> String {
+    process::capture(Command::new("date").args(["--date", &format!("@{time}"), format]))
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
