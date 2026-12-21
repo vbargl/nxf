@@ -52,6 +52,25 @@ change them here first.
   services, queues or channels. The failure hook is the configuration's, and
   what it tells to whom is not nxf's.
 
+## Local management boundary
+
+- On a managed machine the service account owns the checkout, updater state,
+  build records and cache. Keep their directories private (0700) and the
+  service umask at 0077. The group gets the Unix socket (root:nxf 0660).
+  Prepare permissions before serving requests or running automatic updates.
+  Migration must preserve unrelated files and secrets and leave symlink
+  targets alone.
+- Share command classification between the CLI and server. The server
+  accepts tasks and local `status`, `doctor`, `version --system`, `hold`
+  and `release` only. Parse arguments before spawning. Reject fleet requests
+  including every form of `--config`. Keep help and dry runs client-side.
+- Use the service environment and the kernel's peer UID for per-user unread
+  summaries. Never retry a failed socket request locally. Standalone use
+  grants no extra filesystem permissions.
+- Keep these commands available during a task. Tasks and automatic updates
+  still exclude one another. Verify access, migration and the automatic
+  service in a NixOS VM with mock nh.
+
 ## Layout
 
 | Path | Holds |
@@ -64,8 +83,8 @@ change them here first.
 | `src/results.rs` | What nxf says to programs with `--json`, and reads back: a task's outcome, a refusal, the machines of a rollout, an installation |
 | `src/auto_update.rs` | The unattended run: which task comes next, verifying its switch, and saving the results |
 | `src/socket.rs` | The talk between a client and `nxf serve`: frames, the decoder and the request |
-| `src/serve.rs` | `nxf serve`: the server of one connection, which runs a task as the user `nxf` with a terminal or pipes |
-| `src/forward.rs` | The client: finds the socket, hands a task on and relays the terminal |
+| `src/serve.rs` | `nxf serve` validates one request and runs it as the user `nxf` with a terminal or pipes |
+| `src/forward.rs` | The client finds the socket, sends a request and relays the terminal |
 | `src/health.rs` | Running the configuration's health checks until they pass or time runs out |
 | `src/strategy.rs` | How the automatic update treats each input: `off`, `flag` or `report`, read from the configuration in the checkout |
 | `src/hold.rs` | The hold on automatic updates |
@@ -151,8 +170,8 @@ change them here first.
 - `status`, `doctor`, `version`, `init`, `install`, `rollout`, `hold`,
   `release`, `auto-update` and the hidden `serve` are commands: the variants of `Cmd` in
   `src/cli.rs`, which clap lists with `help`. A new command is a variant, an
-  arm of `run_command` and an arm of `Cmd::on_checkout`; nothing else names
-  it. A command is recognised only as the first word, so `nxf test status`
+  arm of `run_command` and a decision about checkout and socket access.
+  A command is recognised only as the first word, so `nxf test status`
   is an unknown task. A command refuses a word it does not take: `nxf version update`
   fails instead of ignoring `update`. `status` and `rollout --upgrade` take
   the names of inputs, so `nxf status update` fails as
@@ -250,7 +269,7 @@ change them here first.
   | --- | --- | --- |
   | `NXF_FLAKE` | `/etc/nixos` | The checkout of the machine flake |
   | `NXF_STATE` | `$XDG_STATE_HOME/nxf`, then `~/.local/state/nxf` | The per-user state |
-  | `NXF_SOCKET` | `/run/nxf/nxf.sock` when it exists | The socket that runs tasks. Set it to empty to run tasks locally. |
+  | `NXF_SOCKET` | `/run/nxf/nxf.sock` when it exists | The management socket. Set it to empty for standalone use. |
   | `NXF_HOOK_TIMEOUT` | 60 | Seconds each hook has to end; the module sets it from `hooks.timeout` |
   | `NXF_SSH_CONNECT_TIMEOUT` | 10 | Seconds ssh has to connect to a machine |
   | `NXF_SSH_TIMEOUT` | 120 | Seconds a machine has to answer a command with `--config` |
