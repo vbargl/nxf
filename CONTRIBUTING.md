@@ -12,7 +12,7 @@ mutual TLS, typed operations and per-request authorization. Keep editor
 and credentials on the client. Serialize mutations on the machine, stage
 before activation, retain recovery state and never accept client commands
 or paths to execute. The service may run a fixed local worker per request.
-The existing SSH workflow remains available for legacy fleets and installers.
+Remote status uses mTLS. SSH remains available for other fleet commands and installers.
 
 - nxf needs no changes to the machine flake: no wrapper around its
   configurations, no extra outputs, no evaluation-time hooks.
@@ -204,8 +204,8 @@ The existing SSH workflow remains available for legacy fleets and installers.
   result is a value of an enum. The shapes that `src/results.rs` owns, which
   are the outcomes of tasks, a refusal, the machines of a rollout and an
   installation, have one writer there, and one reader there where a program
-  of nxf reads them. The document of `status --json` is written by `src/status.rs`, and `fleet.rs` and
-  `rollout.rs` read the fields they need from it. Every task reports through
+  of nxf reads them. The document of `status --json` is written by `src/status.rs`, and
+  `rollout.rs` reads the fields it needs from it. Every task reports through
   `--json` without code of its own; keep it that way.
 - `auto-update` decides which task comes next from the task results, and
   verifies the switch it made: the health checks, the mark of a bad

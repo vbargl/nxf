@@ -53,7 +53,7 @@ fn latest_update() {
     let fx = fixture();
     fx.save_update(failed_update(1, "old failure"));
     fx.save_update(failed_update(2, "a: unchanged"));
-    let latest = fx.run(&["status", "--checkedout", "b"]);
+    let latest = fx.run(&["status", "--checkedout", "--inputs", "b"]);
     latest.ok();
     assert_contains(&latest.stdout, "a: unchanged");
     assert_lacks(&latest.stdout, "old failure");
@@ -92,7 +92,7 @@ fn update_read_per_user() {
 fn rejected_request_keeps_update() {
     let fx = fixture();
     fx.save_update(failed_update(1, "unread failure"));
-    assert_ne!(fx.run(&["status", "missing-input"]).code, 0);
+    assert_ne!(fx.run(&["status", "--inputs", "missing-input"]).code, 0);
     fx.run(&["version"]).ok();
     assert!(!marker(&fx).exists());
     assert_contains(&fx.run(&["status"]).stdout, "unread failure");
@@ -290,13 +290,10 @@ fn diff() {
     fx.run(&["update", "a"]).ok();
     fx.record_build(&built.two);
     let fx = fx.with("NXF_SYSTEM", &built.one);
-    let result = fx.run(&["status", "a"]);
+    let result = fx.run(&["status", "--inputs", "a"]);
     result.ok();
-    assert_contains(
-        &result.stdout,
-        &format!("\na       {before}   → {} in the checkout", fx.short("a")),
-    );
-
+    assert_contains(&result.stdout, &before);
+    assert_lacks(&result.stdout, &fx.short("a"));
     assert_contains(&result.stdout, "different   ");
     assert_contains(&result.stdout, &fx.head()[..7]);
     assert_contains(
@@ -462,10 +459,10 @@ fn unknown_system() {
 #[test]
 fn filter() {
     let fx = fixture();
-    let result = fx.run(&["status", "--checkedout", "b"]);
+    let result = fx.run(&["status", "--checkedout", "--inputs", "b"]);
     assert_contains(&result.stdout, "\n  b         ");
     assert_lacks(&result.stdout, "\n  a         ");
-    let unknown = fx.run(&["status", "update"]);
+    let unknown = fx.run(&["status", "--inputs", "update"]);
     assert_ne!(unknown.code, 0);
     assert_contains(&unknown.stderr, "Unknown input: update");
 }

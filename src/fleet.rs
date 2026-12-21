@@ -6,16 +6,16 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::env;
 use crate::hosts::{self, Host};
 use crate::output::{self, Mark};
-use crate::results::{self, Kind, Machine, Outcome, Refusal, Saved, State};
+use crate::process;
+use crate::results::{self, Kind, Machine, Outcome, Refusal, State};
 use crate::ssh::{self, Link, Trust};
 use crate::tasks::UPDATE;
 use crate::text::{last_line, plain};
-use crate::{process, time};
 
 /// What a machine answered. No code means that ssh did not end within the limit.
 struct Reply {
@@ -118,177 +118,6 @@ fn header(file: &Path, hosts: &[Host]) -> usize {
     ));
     output::line("");
     output::widened(hosts.iter().map(|host| host.name.as_str()))
-}
-
-/// What needs attention on a machine, from its `status --json`.
-fn attention(status: &Value) -> Vec<String> {
-    let mut notes = Vec::new();
-    if status["rebootRequired"] == true {
-        notes.push("restart needed".to_string());
-    }
-    if let Some(reason) = status["hold"]["reason"].as_str() {
-        notes.push(match status["hold"]["until"].as_u64() {
-            Some(until) => format!("held: {reason} (until {})", time::shown(until)),
-            None => format!("held: {reason}"),
-        });
-    }
-    if !status["bad"].is_null() {
-        notes.push("failed its health check".to_string());
-    }
-    let failed = Saved::from_json(&status["lastUpdate"])
-        .is_some_and(|saved| saved.results.iter().any(Outcome::failed));
-    if failed {
-        notes.push("last update failed".to_string());
-    }
-    if status["changes"]
-        .as_array()
-        .is_some_and(|changes| !changes.is_empty())
-    {
-        notes.push("uncommitted changes".to_string());
-    } else if status["matches"] == false {
-        notes.push("checkout is not what runs".to_string());
-    }
-    notes
-}
-
-/// The state of every machine: revision, last update, and what needs attention.
-pub fn status(file: &Path, as_json: bool, inputs: Option<&[String]>) -> Result<bool, String> {
-    let hosts = &hosts::load(file)?;
-    let replies = run(hosts, &["status".to_string(), "--json".to_string()]);
-    let answers: Vec<(&Reply, Result<Value, String>)> = replies
-        .iter()
-        .map(|reply| {
-            let answer = match reply.error() {
-                Some(error) => Err(error),
-                None => serde_json::from_str::<Value>(&reply.stdout)
-                    .map_err(|err| format!("unreadable answer: {err}")),
-            };
-            (reply, answer)
-        })
-        .collect();
-    let silent = answers.iter().filter(|(_, answer)| answer.is_err()).count();
-    if as_json {
-        let all: serde_json::Map<String, Value> = answers
-            .iter()
-            .map(|(reply, answer)| {
-                let value = match answer {
-                    Ok(status) => status.clone(),
-                    Err(error) => json!({"error": error}),
-                };
-                (reply.host.name.clone(), value)
-            })
-            .collect();
-        output::data(&serde_json::to_string_pretty(&all).unwrap_or_default());
-        return Ok(silent == 0);
-    }
-
-    let width = header(file, hosts);
-    let mut attentive = 0;
-    let mut rows = Vec::new();
-    let mut notes = Vec::new();
-    for (reply, answer) in &answers {
-        let name = &reply.host.name;
-        match answer {
-            Err(error) => {
-                rows.push([
-                    name.clone(),
-                    "error".into(),
-                    "-".into(),
-                    "-".into(),
-                    "-".into(),
-                ]);
-                notes.push((Mark::Failed, name, error.clone()));
-            }
-            Ok(status) => {
-                let pending = &status["pending"];
-                let mut reasons = attention(status);
-                if let Some(deadline) = pending["deadline"]
-                    .as_u64()
-                    .filter(|_| pending["phase"] == "trial")
-                {
-                    reasons.insert(0, format!("confirm before {}", time::deadline(deadline)));
-                }
-                let state = pending["phase"].as_str().unwrap_or(if reasons.is_empty() {
-                    "ready"
-                } else {
-                    "attention"
-                });
-                if state != "ready" {
-                    attentive += 1;
-                }
-                if !reasons.is_empty() {
-                    notes.push((Mark::Attention, name, reasons.join(", ")));
-                }
-                let running = if state == "trial" {
-                    &pending["revision"]
-                } else {
-                    &status["revision"]
-                };
-                let confirmed = if !pending.is_null() {
-                    &pending["previous"]["revision"]
-                } else if status["matches"] == true {
-                    &status["revision"]
-                } else {
-                    &Value::Null
-                };
-                let updated = status["lastUpdate"]["time"]
-                    .as_u64()
-                    .map(time::age)
-                    .unwrap_or_else(|| "-".into());
-                rows.push([
-                    name.clone(),
-                    state.into(),
-                    crate::management::revision(running),
-                    crate::management::revision(confirmed),
-                    updated,
-                ]);
-            }
-        }
-    }
-    let cells: Vec<_> = rows
-        .iter()
-        .map(|row| row.each_ref().map(String::as_str))
-        .collect();
-    output::table(
-        ["NODE", "STATE", "RUNNING", "CONFIRMED", "LAST UPDATE"],
-        &cells,
-    );
-    crate::contexts::matrix(
-        answers
-            .iter()
-            .map(|(r, v)| (r.host.name.as_str(), v.as_ref().ok())),
-        inputs,
-    );
-    if !notes.is_empty() {
-        output::line("");
-        for (mark, name, note) in notes {
-            output::row(
-                mark,
-                &format!(
-                    "{name:<width$}{}",
-                    crate::text::strip_controls(&plain(&note))
-                ),
-            );
-        }
-    }
-    let total = hosts.len();
-    if silent > 0 {
-        output::failure(&format!(
-            "{silent} of {} gave no status",
-            output::machines(total)
-        ));
-        if attentive > 0 {
-            output::effect_err(&format!("{} need attention.", output::machines(attentive)));
-        }
-    } else if attentive > 0 {
-        output::caution(&format!(
-            "{attentive} of {} need attention",
-            output::machines(total)
-        ));
-    } else {
-        output::success(&format!("{} up to date", output::machines(total)));
-    }
-    Ok(silent == 0)
 }
 
 /// Runs one command on every machine of the hosts file and reports what each

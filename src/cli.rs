@@ -127,18 +127,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
         /// Query every mTLS context in the operator's nxf/contexts.toml.
-        #[arg(long, conflicts_with_all=["context","endpoint","config"])]
+        #[arg(long, conflicts_with_all=["context","endpoint"])]
         all: bool,
         /// Query one named mTLS context.
-        #[arg(long, conflicts_with_all=["endpoint","config"])]
+        #[arg(long, conflicts_with_all=["endpoint"])]
         context: Option<String>,
-        /// Add running input columns, optionally limited to a list such as nxf,personal.
-        #[arg(long="inputs", num_args=0..=1, value_delimiter=',', value_name="NAMES", conflicts_with_all=["inputs","json","detailed","checkedout"])]
-        columns: Option<Vec<String>>,
-        /// Show only these flake inputs.
-        inputs: Vec<String>,
-        #[command(flatten)]
-        machines: Machines,
+        /// Show input revisions, optionally limited to a list such as nxf,personal.
+        #[arg(long, num_args=0..=1, value_delimiter=',', value_name="NAMES", conflicts_with="json")]
+        inputs: Option<Vec<String>>,
     },
     /// Check that nxf can work on this machine.
     Doctor {
@@ -442,13 +438,11 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             checkedout,
             detailed,
             inputs,
-            machines,
             json,
             all,
             context,
-            columns,
         } => {
-            let selected = columns.as_deref();
+            let selected = inputs.as_deref();
             let names = selected.unwrap_or_default();
             if names
                 .iter()
@@ -458,7 +452,7 @@ fn run_command(command: Cmd) -> Result<bool, String> {
                 return Err("Supply distinct, non-empty input names".into());
             }
             if all || context.is_some() || target.endpoint.is_some() {
-                if checkedout || detailed || !inputs.is_empty() || machines.config.is_some() {
+                if checkedout || detailed {
                     return Err("Remote status accepts --inputs or --json".into());
                 }
                 if target.endpoint.is_some() {
@@ -466,18 +460,11 @@ fn run_command(command: Cmd) -> Result<bool, String> {
                 }
                 return crate::contexts::status(context.as_deref(), selected, json);
             }
-            if let Some(file) = machines.config {
-                if checkedout || detailed || !inputs.is_empty() {
-                    return Err("With --config, status shows one row for each machine\nUse --inputs or --json.".into());
-                }
-                return fleet::status(&file, json, selected);
-            }
             status::report(&status::Options {
                 checkedout,
                 detailed,
                 json,
                 inputs,
-                columns,
             })
             .map(|()| true)
         }
@@ -604,14 +591,11 @@ impl Cmd {
         match self {
             Cmd::MachineRequest => true,
             Cmd::Status {
-                machines,
                 target,
                 all,
                 context,
                 ..
-            } => {
-                !all && context.is_none() && machines.config.is_none() && target.endpoint.is_none()
-            }
+            } => !all && context.is_none() && target.endpoint.is_none(),
             Cmd::Doctor { machines }
             | Cmd::Version {
                 system: true,

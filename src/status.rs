@@ -300,8 +300,7 @@ pub struct Options {
     pub checkedout: bool,
     pub detailed: bool,
     pub json: bool,
-    pub inputs: Vec<String>,
-    pub columns: Option<Vec<String>>,
+    pub inputs: Option<Vec<String>>,
 }
 
 /// The inputs of a lock as facts. Names share the label column, widened for
@@ -339,11 +338,8 @@ pub fn report(options: &Options) -> Result<(), String> {
     let status = compare()?;
     let dir = &status.dir;
     let running_commit = status.commit();
-    let need_lock = options.json
-        || options.columns.is_some()
-        || !options.inputs.is_empty()
-        || options.detailed
-        || options.checkedout;
+    let inputs = options.inputs.as_deref().unwrap_or_default();
+    let need_lock = options.inputs.is_some() || options.detailed || options.checkedout;
     let running_lock: Option<Value> = match running_commit.as_ref().filter(|_| need_lock) {
         Some(commit) => Some(
             serde_json::from_str(&git::show_file(dir, commit, "flake.lock")?)
@@ -360,10 +356,8 @@ pub fn report(options: &Options) -> Result<(), String> {
             }
         }
     }
-    let unknown: Vec<&str> = options
-        .inputs
+    let unknown: Vec<&str> = inputs
         .iter()
-        .chain(options.columns.iter().flatten())
         .filter(|name| !known.contains(name))
         .map(String::as_str)
         .collect();
@@ -393,14 +387,6 @@ pub fn report(options: &Options) -> Result<(), String> {
                 .and_then(|latest| latest.update)
                 .map(|update| update.to_json()),
         });
-        if let Some(lock) = &running_lock {
-            if !pending
-                .as_ref()
-                .is_some_and(|p| p["phase"] == "trial" && p["revision"] != comparison["revision"])
-            {
-                comparison["runningInputs"] = pins(lock);
-            }
-        }
         if let Some(trial) = pending {
             comparison["pending"] = trial;
         }
@@ -453,38 +439,20 @@ pub fn report(options: &Options) -> Result<(), String> {
         ));
     }
 
-    if options.columns.is_some() {
-        let value = running_lock
-            .as_ref()
-            .filter(|_| {
-                !pending.as_ref().is_some_and(|p| {
-                    p["phase"] == "trial" && p["revision"] != json!(running_commit)
+    if compact {
+        if options.inputs.is_some() {
+            let value = running_lock
+                .as_ref()
+                .filter(|_| {
+                    !pending.as_ref().is_some_and(|p| {
+                        p["phase"] == "trial" && p["revision"] != json!(running_commit)
+                    })
                 })
-            })
-            .map(|lock| json!({"runningInputs":pins(lock)}));
-        crate::contexts::matrix(
-            std::iter::once((nixos::hostname().as_str(), value.as_ref())),
-            options.columns.as_deref(),
-        );
-    } else if compact {
-        if let Some(lock) = &running_lock {
-            if !options.inputs.is_empty() {
-                let inputs = flake::input_rows(lock, &options.inputs, Some(&status.lock));
-                if !inputs.is_empty() {
-                    output::line("");
-                    let rows: Vec<_> = inputs
-                        .iter()
-                        .map(|r| {
-                            [
-                                r.name.as_str(),
-                                r.rev.as_str(),
-                                r.change.as_deref().unwrap_or(&r.url),
-                            ]
-                        })
-                        .collect();
-                    output::table(["INPUT", "REVISION", "SOURCE / CHANGE"], &rows);
-                }
-            }
+                .map(pins);
+            crate::contexts::matrix(
+                std::iter::once((nixos::hostname().as_str(), value.as_ref())),
+                inputs,
+            );
         } else if pending.is_none() && running_commit.is_none() {
             output::note("No running revision recorded. See nxf status --detailed.");
         }
@@ -498,7 +466,7 @@ pub fn report(options: &Options) -> Result<(), String> {
                     let size = nixos::size(&status.running)?;
                     output::fact("Closure", &human(size));
                 }
-                input_table(lock, &options.inputs, Some(&status.lock));
+                input_table(lock, inputs, Some(&status.lock));
             }
             _ => {
                 let revision = process::capture(
@@ -533,7 +501,7 @@ pub fn report(options: &Options) -> Result<(), String> {
             &format!("{}{dirty}", git::commit_line(dir, "HEAD")),
         );
         output::fact("Path", &dir.to_string_lossy());
-        input_table(&status.lock, &options.inputs, None);
+        input_table(&status.lock, inputs, None);
     }
 
     if pending.is_none() && !status.matches && status.tree.is_some() {

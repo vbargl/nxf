@@ -33,12 +33,7 @@ fn credentials(ca: &Path, cert: &Path, key: &Path) -> Result<(Certificate, Ident
     ))
 }
 
-enum Role {
-    Admin,
-    Reader,
-}
-
-fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<Role, Status> {
+fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<(), Status> {
     let chain = request
         .peer_certs()
         .ok_or_else(|| Status::unauthenticated("Client certificate required"))?;
@@ -54,8 +49,8 @@ fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<Role, Status>
     }
     let mut roles = cert.subject().iter_organizational_unit();
     match (roles.next().and_then(|v| v.as_str().ok()), roles.next()) {
-        (Some("admin"), None) => Ok(Role::Admin),
-        (Some("reader"), None) if status_only => Ok(Role::Reader),
+        (Some("admin"), None) => Ok(()),
+        (Some("reader"), None) if status_only => Ok(()),
         _ => Err(Status::permission_denied(
             "Certificate role does not allow this operation",
         )),
@@ -132,7 +127,7 @@ async fn worker(request: Value) -> Answer {
             })
         })?;
     let mut reply = Response::new(Reply { json: output });
-    if status_only || trial {
+    if trial {
         let reboot = if crate::nixos::reboot_required() {
             "yes"
         } else {
@@ -149,8 +144,8 @@ async fn worker(request: Value) -> Answer {
 #[tonic::async_trait]
 impl Machine for Agent {
     async fn status(&self, request: Request<StatusRequest>) -> Answer {
-        let role = authorize(&request, true)?;
-        let inputs = request.get_ref().include_inputs && matches!(role, Role::Admin);
+        let inputs = request.get_ref().include_inputs;
+        authorize(&request, !inputs)?;
         worker(json!({"op":"status","includeInputs":inputs})).await
     }
 

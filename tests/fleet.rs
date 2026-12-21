@@ -101,89 +101,6 @@ PATH='{dir}/bin':$PATH exec bash -c "$*"
     }
 }
 
-/// Status shows one row for each machine, in name order, and one outcome.
-#[test]
-fn status() {
-    let set = machines();
-    let system = &fake_systems().one;
-    // node-1 runs its checkout and updated; node-2 is held; node-3 never updated.
-    set.runs_checkout("node-1", system);
-    std::fs::write(
-        set.updater("node-1").join("update.json"),
-        json!({"time": nxf::time::now() - 7200, "results": []}).to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        set.updater("node-2").join("hold.json"),
-        json!({"reason": "release week", "since": 1, "until": null}).to_string(),
-    )
-    .unwrap();
-    let result = set.run(&["status"]);
-    result.ok();
-    let short = &set.fx.head()[..7];
-    assert_contains(&result.stdout, &format!("{} · 3 machines\n\n", set.file));
-    assert_contains(
-        &result.stdout,
-        &format!("\nnode-1   ready       {short}   {short}     2 hours ago\n"),
-    );
-    assert_contains(
-        &result.stdout,
-        "\n  ! node-2    held: release week, checkout is not what runs\n",
-    );
-    assert_contains(&result.stdout, "\nnode-3   attention   -");
-    assert!(
-        result
-            .stdout
-            .ends_with("\n\n! 2 of 3 machines need attention\n"),
-        "{}",
-        result.stdout
-    );
-    // ssh is told who, where and never to ask.
-    let calls = set.calls();
-    assert_eq!(calls.len(), 3);
-    assert!(calls.iter().all(|call| call.contains("-o BatchMode=yes")));
-    assert!(calls
-        .iter()
-        .any(|call| call.contains("-p 2222 admin@node-2.test nxf status --json")));
-    assert!(calls
-        .iter()
-        .any(|call| call.ends_with(" root@node-1.test nxf status --json")));
-}
-
-/// A machine that does not answer is a failed row, and the command fails.
-#[test]
-fn unreachable() {
-    let set = machines();
-    std::fs::write(set.machine("node-2").join("down"), "").unwrap();
-    let result = set.run(&["status"]);
-    assert_eq!(result.code, 1);
-    assert_contains(
-        &result.stdout,
-        "\n  ✗ node-2    unreachable: ssh: connect to host node-2.test port 22: Connection timed out\n",
-    );
-    assert_contains(&result.stdout, "\n  ! node-1    ");
-    assert_contains(
-        &result.stderr,
-        "✗ 1 of 3 machines gave no status\n  2 machines need attention.",
-    );
-}
-
-/// The JSON status has one entry for each machine: its status, or an error.
-#[test]
-fn status_json() {
-    let set = machines();
-    std::fs::write(set.machine("node-3").join("down"), "").unwrap();
-    let result = set.run(&["status", "--json"]);
-    assert_eq!(result.code, 1);
-    let all: Value = serde_json::from_str(&result.stdout).unwrap();
-    assert_eq!(all.as_object().unwrap().len(), 3);
-    assert_eq!(all["node-1"]["matches"], false);
-    assert_eq!(all["node-1"]["rebootRequired"], false);
-    assert_eq!(all["node-2"]["inputs"], json!(["a", "b"]));
-    assert_contains(all["node-3"]["error"].as_str().unwrap(), "unreachable");
-    assert_eq!(result.stderr, "");
-}
-
 /// One command holds automatic updates on every machine, with one end for
 /// all, and one releases them.
 #[test]
@@ -219,9 +136,6 @@ fn hold_and_release() {
     assert!(until > nxf::time::now() + 259_000);
     // The machine itself is not held: the command ran elsewhere.
     assert!(!set.fx.updater.join("hold.json").exists());
-
-    let status = set.run(&["status"]);
-    assert_contains(&status.stdout, "held: it's a bad update (until 20");
 
     let released = set.run(&["release"]);
     released.ok();
@@ -261,6 +175,15 @@ fn version_and_doctor() {
         &version.stdout,
         &format!("\n  ✓ node-3    nxf {}\n", env!("CARGO_PKG_VERSION")),
     );
+    let calls = set.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|call| call.contains("-o BatchMode=yes")));
+    assert!(calls
+        .iter()
+        .any(|call| call.contains("-p 2222 admin@node-2.test nxf version")));
+    assert!(calls
+        .iter()
+        .any(|call| call.ends_with(" root@node-1.test nxf version")));
     let doctor = set.run(&["doctor"]);
     doctor.ok();
     assert_contains(
@@ -268,65 +191,6 @@ fn version_and_doctor() {
         "\n  ✓ node-1    ✓ Checks passed, 1 warning\n",
     );
     assert!(doctor.stdout.ends_with("\n✓ Checks passed on 3 machines\n"));
-}
-
-/// When every machine runs its checkout and nothing needs attention, the
-/// one outcome says that all are up to date.
-#[test]
-fn up_to_date() {
-    let set = machines();
-    for name in ["node-1", "node-2", "node-3"] {
-        set.runs_checkout(name, &fake_systems().one);
-    }
-    let result = set.run(&["status"]);
-    result.ok();
-    assert_contains(&result.stdout, "\nnode-3   ready   ");
-    assert!(
-        result.stdout.ends_with("\n\n✓ 3 machines up to date\n"),
-        "{}",
-        result.stdout
-    );
-    assert_eq!(result.stderr, "");
-}
-
-/// The row of a machine names all that needs attention there: a restart, a
-/// hold with its end, a failed health check, a failed update and
-/// uncommitted changes.
-#[test]
-fn attention() {
-    let set = machines();
-    set.answers(
-        "node-2",
-        r#"echo '{"revision": "0123456789abcdef", "rebootRequired": true, "hold": {"reason": "freeze", "until": 4102444800}, "bad": "units", "lastUpdate": {"time": 1, "results": [{"task": "update", "inputs": [], "outcome": "failed", "details": []}]}, "changes": ["flake.nix"], "matches": false}'"#,
-    );
-    let result = set.run(&["status"]);
-    result.ok();
-    assert_contains(&result.stdout, "node-2   attention   0123456");
-    let row = result
-        .stdout
-        .lines()
-        .find(|line| line.starts_with("  ! node-2    "))
-        .expect("the row of node-2");
-    assert!(
-        row.ends_with("restart needed, held: freeze (until 2100-01-01 00:00), failed its health check, last update failed, uncommitted changes"),
-        "{row}"
-    );
-}
-
-#[test]
-fn pending_trial() {
-    let set = machines();
-    set.answers("node-1",r#"echo '{"pending":{"phase":"trial","deadline":4102444800,"revision":"abcdeff1234","previous":{"revision":"aaaaaaa8888"}}}'"#);
-    set.answers(
-        "node-2",
-        r#"echo '{"pending":{"phase":"confirming","deadline":4102444800}}'"#,
-    );
-    let status = set.run(&["status"]);
-    status.ok();
-    assert_contains(&status.stdout, "trial");
-    assert_contains(&status.stdout, "abcdeff   aaaaaaa");
-    assert_contains(&status.stdout, "confirming");
-    assert_eq!(status.stdout.matches("confirm before").count(), 1);
 }
 
 /// `version --system` asks every machine for the flake commit it runs; a
@@ -356,18 +220,9 @@ fn version_system() {
 #[test]
 fn invalid_requests() {
     let set = machines();
-    for args in [&["status", "--detailed"][..], &["status", "a"]] {
-        let result = set.run(args);
-        assert_ne!(result.code, 0);
-        assert_contains(
-            &result.stderr,
-            "With --config, status shows one row for each machine",
-        );
-    }
-    assert!(set.calls().is_empty());
     let missing = set
         .fx
-        .run(&["status", "--config", "/nonexistent/hosts.toml"]);
+        .run(&["version", "--config", "/nonexistent/hosts.toml"]);
     assert_ne!(missing.code, 0);
     assert_contains(&missing.stderr, "✗ Cannot read /nonexistent/hosts.toml");
     // Tasks never take a hosts file.
@@ -492,21 +347,11 @@ fn upgrade_unknown_input() {
     assert_eq!(set.upgraded(), ["node-1.test"]);
 }
 
-/// An answer that nxf cannot read is a failed row that says so, in the
-/// status and in the upgrade, where it starts no other machine.
+/// An unreadable reply stops the upgrade before the next machine.
 #[test]
 fn unreadable_answers() {
     let set = machines();
     set.answers("node-1", "echo 'Welcome to node-1'");
-    let status = set.run(&["status"]);
-    assert_eq!(status.code, 1);
-    assert_contains(&status.stdout, "\n  ✗ node-1    unreadable answer: ");
-    let json: Value = serde_json::from_str(&set.run(&["status", "--json"]).stdout).unwrap();
-    assert_contains(
-        json["node-1"]["error"].as_str().unwrap(),
-        "unreadable answer: ",
-    );
-
     let upgrade = set.upgrade(&[]);
     assert_eq!(upgrade.code, 1);
     assert_contains(&upgrade.stdout, "\n  ✗ node-1    unreadable answer\n");
@@ -514,19 +359,13 @@ fn unreadable_answers() {
 }
 
 /// What a machine refused is its refusal on standard output, not the last
-/// line of its text: both the status and the upgrade show that cause.
+/// line of its text.
 #[test]
 fn refusal_is_read_from_json() {
     let set = machines();
     set.answers(
         "node-1",
         r#"echo '{"error": "Unknown task or input: nosuch", "details": []}'; echo 'not the cause' >&2; exit 1"#,
-    );
-    let status = set.run(&["status"]);
-    assert_eq!(status.code, 1);
-    assert_contains(
-        &status.stdout,
-        "\n  ✗ node-1    Unknown task or input: nosuch\n",
     );
     let upgrade = set.upgrade(&[]);
     assert_eq!(upgrade.code, 1);
@@ -704,12 +543,11 @@ fn timeout() {
     let mut set = machines();
     set.fx.set("NXF_SSH_TIMEOUT", "1");
     std::fs::write(set.machine("node-2").join("env"), "exec sleep 30\n").unwrap();
-    let result = set.run(&["status"]);
+    let result = set.run(&["version"]);
+    assert_contains(&result.stdout, "✓ node-1");
     assert_eq!(result.code, 1);
     assert_contains(&result.stdout, "\n  ✗ node-2    timed out after 1 second\n");
     assert_lacks(&result.stdout, "unreachable");
-    assert_contains(&result.stdout, "\n  ! node-1    ");
-    assert_contains(&result.stderr, "✗ 1 of 3 machines gave no status");
 }
 
 /// A machine whose upgrade runs past NXF_UPGRADE_TIMEOUT is timed out, with
@@ -729,20 +567,4 @@ fn upgrade_timeout() {
     assert_lacks(&result.stdout, "unreachable");
     assert_contains(&result.stdout, "\n  · node-2    not started\n");
     assert_eq!(set.upgraded(), ["node-1.test"]);
-}
-
-/// Input columns follow the requested order and distinguish absent pins from old servers.
-#[test]
-fn input_columns() {
-    let set = machines();
-    set.answers(
-        "node-1",
-        r#"echo '{"runningInputs":{"a":"1234567","b":"abcdef0","c":"omitted"}}'"#,
-    );
-    set.answers("node-2", r#"echo '{"runningInputs":{"a":"7654321"}}'"#);
-    set.answers("node-3", "echo '{}'");
-    let result = set.run(&["status", "--inputs", "b,a"]);
-    result.ok();
-    assert_contains(&result.stdout,"NODE     B         A\nnode-1   abcdef0   1234567\nnode-2   -         7654321\nnode-3   ?         ?");
-    assert!(!result.stdout.contains("omitted"));
 }

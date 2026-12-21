@@ -143,22 +143,25 @@ key = "../{role}.key"
             .count(),
         1
     );
+    let missing = query(&["status", "--context", "admin", "--inputs", "b,absent"]);
+    assert!(missing.status.success(), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stdout)
+        .trim_end()
+        .ends_with("   -"));
     let all = query(&["status", "--all", "--inputs", "b,a"]);
-    assert!(all.status.success(), "{:?}", all);
+    assert!(!all.status.success(), "{:?}", all);
     let text = String::from_utf8(all.stdout).unwrap();
-    let matrix = text
-        .split(
-            "
-
-",
-        )
-        .nth(1)
-        .unwrap();
+    let matrix = text.split("\n\n").nth(1).unwrap();
     assert!(matrix.starts_with("NODE     B              A"), "{text}");
     assert!(
         matrix.contains(&format!("admin    {}", fx.short("b"))),
         "{text}"
     );
+    assert!(
+        text.contains("Certificate role does not allow this operation"),
+        "{text}"
+    );
+    assert!(text.contains("reader   error"), "{text}");
     assert!(matrix.contains("reader   ?"), "{text}");
     std::fs::write(&file,format!("{contexts}[contexts.offline]\nendpoint='{endpoint}'\nca='missing'\ncert='missing'\nkey='missing'")).unwrap();
     let one = query(&["status", "--context", "admin", "--inputs"]);
@@ -192,7 +195,7 @@ key = "../{role}.key"
     );
     let report: Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(report["confirmed"], fx.head());
-    assert!(report.get("rebootRequired").is_none());
+    assert_eq!(report["rebootRequired"], false);
     let plain = fx
         .command(&[
             "status",

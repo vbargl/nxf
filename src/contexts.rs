@@ -66,7 +66,7 @@ pub(crate) fn status(
             .map(|(name, target)| {
                 (
                     name,
-                    scope.spawn(move || target.fetch_status(!as_json, inputs.is_some())),
+                    scope.spawn(move || target.fetch_status(inputs.is_some())),
                 )
             })
             .collect();
@@ -128,10 +128,17 @@ pub(crate) fn status(
         .map(|row| row.each_ref().map(String::as_str))
         .collect();
     output::table(["NODE", "STATE", "RUNNING", "CONFIRMED", "REBOOT"], &cells);
-    matrix(
-        answers.iter().map(|(n, v)| (n.as_str(), v.as_ref().ok())),
-        inputs,
-    );
+    if let Some(inputs) = inputs {
+        matrix(
+            answers.iter().map(|(n, v)| {
+                (
+                    n.as_str(),
+                    v.as_ref().ok().map(|status| &status["runningInputs"]),
+                )
+            }),
+            inputs,
+        );
+    }
     for note in notes {
         output::attention(&crate::text::strip_controls(&crate::text::plain(&note)));
     }
@@ -141,11 +148,10 @@ pub(crate) fn status(
 /// A missing pin and an unavailable report are different states.
 pub(crate) fn matrix<'a>(
     machines: impl Iterator<Item = (&'a str, Option<&'a Value>)>,
-    inputs: Option<&[String]>,
+    inputs: &[String],
 ) {
-    let Some(inputs) = inputs else { return };
     let machines: Vec<_> = machines
-        .map(|(name, status)| (name, status.and_then(|v| v["runningInputs"].as_object())))
+        .map(|(name, pins)| (name, pins.and_then(Value::as_object)))
         .collect();
     let mut names: Vec<_> = inputs.iter().map(String::as_str).collect();
     if names.is_empty() {

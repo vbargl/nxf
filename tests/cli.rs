@@ -47,7 +47,7 @@ fn commands_reject_tasks() {
         (&["version", "update"][..], "unexpected argument 'update'"),
         (
             &["status", "--detailed", "update"],
-            "✗ Unknown input: update. Inputs are a, b.",
+            "unexpected argument 'update'",
         ),
         (&["doctor", "update"], "unexpected argument 'update'"),
         (
@@ -144,12 +144,13 @@ fn json_refusals() {
     let parser = refused(&["--json", "build", "--frob"], 2);
     assert_eq!(parser["error"], "unexpected argument '--frob' found");
 
-    let input = refused(&["status", "--json", "nosuch"], 1);
-    assert!(input["error"]
-        .as_str()
-        .unwrap()
-        .starts_with("Unknown input: nosuch."));
-    assert_eq!(input["details"], serde_json::json!([]));
+    for arg in ["nosuch", "--config"] {
+        let input = refused(&["status", "--json", arg], 2);
+        assert!(input["error"]
+            .as_str()
+            .unwrap()
+            .contains("unexpected argument"));
+    }
 }
 
 /// The example in the help shows what the help claims for it: the words

@@ -59,13 +59,13 @@ Use `--json` for scripts. `nxf read` always returns JSON.
 | `nxf status --context laptop` | Show one named mTLS target |
 | `nxf status --checkedout` | Show the checkout's commit and inputs instead |
 | `nxf status --detailed` | Show both, the running closure size, and the full package diff |
-| `nxf status <input>...` | Show only the named inputs, with any of the flags above |
+| `nxf status --inputs nxf,personal` | Select input columns in this order |
 | `nxf status --json` | Print the comparison as JSON, for scripts |
 | `nxf doctor` | Check that nxf can work on this machine |
 | `nxf version` | Print the version of nxf |
 | `nxf version --system` | Print the running system's flake commit |
 | `nxf init --template <flake>#<name>` | Found a machine flake; see [Founding a machine flake](#founding-a-machine-flake) |
-| `nxf <command> --config <file>` | Run `status`, `hold`, `release`, `version` or `doctor` on a set of machines; see [Several machines](#several-machines) |
+| `nxf <command> --config <file>` | Run `hold`, `release`, `version` or `doctor` on a set of machines; see [Several machines](#several-machines) |
 | `nxf install <dir>` | Install the machine a flake describes, from a NixOS installer on it; see [Installing a machine](#installing-a-machine) |
 | `nxf rollout --config <file> --template <flake>#<name>` | Install every machine of a hosts file that nxf does not manage yet; see [From another computer](#from-another-computer) |
 | `nxf rollout --config <file> --upgrade` | Upgrade every machine of a hosts file, the first alone, then in waves; see [Upgrading machines](#upgrading-machines) |
@@ -229,7 +229,7 @@ it comes, so that a long run stays observable.
   uncommitted changes), `inputs`, `running`, `built` (the system built from
   the committed checkout, or null) and `matches`. For monitoring it also
   prints `revision` (the flake commit of the running system, or null),
-  `runningInputs` (abbreviated pins when known), `rebootRequired`, `hold` (`reason`, `since`, `until`, or null), `bad` (why
+  `rebootRequired`, `hold` (`reason`, `since`, `until`, or null), `bad` (why
   the checkout failed its health check, or null) and `lastUpdate` (the time
   and task results of the last automatic update, or null). It does not mark
   the update summary as read. `lastUpdate` is null for results that another
@@ -430,50 +430,6 @@ The options of the module are not kept compatible between 0.x versions of nxf.
 
 ## Several machines
 
-`status`, `hold`, `release`, `version` and `doctor` take `--config <file>` and
-then run on every machine of a hosts file instead of this one:
-
-```sh
-nxf status --config hosts.toml       # the state of every machine
-nxf hold --config hosts.toml --reason "bad update" --for 3d
-nxf release --config hosts.toml
-```
-
-```
-hosts.toml · 3 machines
-
-NODE     STATE       RUNNING   CONFIRMED   LAST UPDATE
-node-1   ready       75821d9   75821d9     2 hours ago
-node-2   attention   75821d9   75821d9     2 hours ago
-node-3   attention   41c0a7e   41c0a7e     3 days ago
-
-  ! node-2    restart needed
-  ! node-3    held: bad update (until 2030-01-31 18:00)
-
-! 2 of 3 machines need attention
-```
-
-One command shows which revision every machine runs, when it last updated and
-what needs attention, and one command holds automatic updates on all of them,
-so that a bad update does not spread. A hold with an end ends at the same
-moment on every machine. Tasks such as `switch` do not take `--config`; the
-one way to change the system of several machines is
-[`rollout`](#from-another-computer).
-
-nxf runs itself on each machine with the system's `ssh`, in batch mode, all
-machines at once. It uses your SSH configuration, keys and `known_hosts`, and
-needs nxf installed on the machines. A machine that does not answer is a
-failed row and makes the command fail. ssh has `NXF_SSH_CONNECT_TIMEOUT`
-seconds to connect, 10 by default, also when `rollout` runs it. A machine has
-`NXF_SSH_TIMEOUT` seconds to answer one of these commands, 120 by default;
-after that its row is `timed out after <N> seconds` (`1 second` when the
-limit is 1), and not `unreachable:`. `nxf status --config <file> --json`
-prints one entry for each machine: its `status --json`, or an `error` with
-the text of its failed row.
-With `--config`, status also accepts `--inputs` or `--json`.
-On managed machines, the SSH user needs access to the target's local socket
-for `status`, `doctor`, `version --system`, `hold` and `release`.
-
 ### Named mTLS contexts
 
 Add one section per machine to `$XDG_CONFIG_HOME/nxf/contexts.toml`
@@ -494,10 +450,37 @@ stays local. Failed machines keep their rows and the command exits nonzero.
 
 Add `--inputs` to show a second table with one column per running input.
 Use `--inputs nxf,personal` to select columns in that order. This also
-works locally, with explicit mTLS credentials and with SSH `--config`.
+works locally and with explicit mTLS credentials. Local `--checkedout` and
+`--detailed` accept the same input filter.
 In the input table, `-` means absent and `?` means unavailable. Remote
 input revisions require an updated server and an admin certificate.
-Reader certificates still receive node status only.
+A reader certificate can query node status. Asking for input revisions with
+it fails. With `--all`, the remaining nodes still report their results.
+Use `nxf status --all --json` for one status or error per context.
+
+### SSH commands
+
+`hold`, `release`, `version` and `doctor` take `--config <file>` and run on
+every machine in a hosts file. A timed hold ends at the same moment on all
+machines.
+
+```sh
+nxf hold --config hosts.toml --reason "bad update" --for 3d
+nxf release --config hosts.toml
+```
+
+Use [rollout](#from-another-computer) to change several machines at once.
+
+nxf runs itself on each machine with the system's `ssh`, in batch mode, all
+machines at once. It uses your SSH configuration, keys and `known_hosts`, and
+needs nxf installed on the machines. A machine that does not answer is a
+failed row and makes the command fail. ssh has `NXF_SSH_CONNECT_TIMEOUT`
+seconds to connect, 10 by default, also when `rollout` runs it. A machine has
+`NXF_SSH_TIMEOUT` seconds to answer one of these commands, 120 by default;
+after that its row is `timed out after <N> seconds` (`1 second` when the
+limit is 1), and not `unreachable:`.
+On managed machines, the SSH user needs access to the target's local socket
+for `doctor`, `version --system`, `hold` and `release`.
 
 ### The hosts file
 

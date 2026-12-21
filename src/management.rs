@@ -21,8 +21,12 @@ pub struct Target {
 }
 
 impl Target {
-    pub(crate) fn fetch_status(&self, display: bool, inputs: bool) -> Result<Value, String> {
-        self.call(&json!({"op":"status","display":display,"includeInputs":inputs}))
+    pub(crate) fn fetch_status(&self, inputs: bool) -> Result<Value, String> {
+        let status = self.call(&json!({"op":"status","includeInputs":inputs}))?;
+        if inputs && !status["runningInputs"].is_object() {
+            return Err("Missing running input revisions in status response".into());
+        }
+        Ok(status)
     }
 
     pub(crate) fn remote_status(
@@ -30,15 +34,17 @@ impl Target {
         inputs: Option<&[String]>,
         as_json: bool,
     ) -> Result<bool, String> {
-        let value = self.fetch_status(!as_json, inputs.is_some())?;
+        let value = self.fetch_status(inputs.is_some())?;
         if as_json {
             return self.show(value, true, "status");
         }
         self.status(&value);
-        crate::contexts::matrix(
-            std::iter::once((self.node().as_str(), Some(&value))),
-            inputs,
-        );
+        if let Some(inputs) = inputs {
+            crate::contexts::matrix(
+                std::iter::once((self.node().as_str(), Some(&value["runningInputs"]))),
+                inputs,
+            );
+        }
         Ok(true)
     }
 
@@ -62,7 +68,7 @@ impl Target {
 
     pub fn run(&self, request: Value, json: bool) -> Result<bool, String> {
         let mut request = request;
-        if !json && (request["op"] == "status" || !request["timeout"].is_null()) {
+        if !json && !request["timeout"].is_null() {
             request["display"] = json!(true);
         }
         self.show(
@@ -90,19 +96,6 @@ impl Target {
     fn show(&self, value: Value, json: bool, op: &str) -> Result<bool, String> {
         if json {
             output::data(&serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?);
-        } else if op == "status" {
-            self.status(&value);
-            if let Some(results) = value["lastUpdate"].as_array() {
-                let outcomes: Vec<_> = results.iter().filter_map(Value::as_str).collect();
-                if !outcomes.is_empty() {
-                    output::line("");
-                    output::fact_in(
-                        14,
-                        "Last update",
-                        &crate::text::strip_controls(&crate::text::plain(&outcomes.join(", "))),
-                    );
-                }
-            }
         } else if value["phase"] == "trial" {
             self.trial(&value, &value["previous"]["revision"]);
             if value["rebootRequired"] == true
@@ -296,15 +289,12 @@ fn public_status(include_inputs: bool) -> Result<Value, String> {
         _ => json!(comparison.commit()),
     };
     let mut result = json!({"running":running,"confirmed":confirmed,
-        "pending":pending,"lastUpdate":latest.map(|s|s.results.into_iter().map(|r|r.kind.as_str()).collect::<Vec<_>>())});
+        "rebootRequired":crate::nixos::reboot_required(),"pending":pending,"lastUpdate":latest.map(|s|s.results.into_iter().map(|r|r.kind.as_str()).collect::<Vec<_>>())});
     if include_inputs {
-        if let Some(lock) = running
-            .as_str()
-            .and_then(|rev| git::show_file(&comparison.dir, rev, "flake.lock").ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-        {
-            result["runningInputs"] = status::pins(&lock);
-        }
+        let rev = running.as_str().ok_or("Unknown running revision")?;
+        let lock = serde_json::from_str(&git::show_file(&comparison.dir, rev, "flake.lock")?)
+            .map_err(|_| "Invalid running lockfile")?;
+        result["runningInputs"] = status::pins(&lock);
     }
     Ok(result)
 }
