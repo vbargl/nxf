@@ -233,7 +233,15 @@ fn matches() {
                 &result.stdout,
                 &format!("ready   {0}   {0}", &fx.head()[..7]),
             );
-            assert_contains(&result.stdout, "INPUT   REVISION");
+            assert_lacks(&result.stdout, &fx.short("a"));
+            let all = fx.run(&["status", "--inputs"]);
+            all.ok();
+            assert_contains(&all.stdout, "A              B");
+            assert_contains(&all.stdout, &fx.short("a"));
+            let filtered = fx.run(&["status", "--inputs", "b"]);
+            filtered.ok();
+            assert_contains(&filtered.stdout, &fx.short("b"));
+            assert_lacks(&filtered.stdout, "A              B");
             assert_lacks(&result.stdout, system.to_str().unwrap());
             continue;
         }
@@ -282,7 +290,7 @@ fn diff() {
     fx.run(&["update", "a"]).ok();
     fx.record_build(&built.two);
     let fx = fx.with("NXF_SYSTEM", &built.one);
-    let result = fx.run(&["status"]);
+    let result = fx.run(&["status", "a"]);
     result.ok();
     assert_contains(
         &result.stdout,

@@ -152,7 +152,7 @@ fn attention(status: &Value) -> Vec<String> {
 }
 
 /// The state of every machine: revision, last update, and what needs attention.
-pub fn status(file: &Path, as_json: bool) -> Result<bool, String> {
+pub fn status(file: &Path, as_json: bool, inputs: Option<&[String]>) -> Result<bool, String> {
     let hosts = &hosts::load(file)?;
     let replies = run(hosts, &["status".to_string(), "--json".to_string()]);
     let answers: Vec<(&Reply, Result<Value, String>)> = replies
@@ -252,6 +252,12 @@ pub fn status(file: &Path, as_json: bool) -> Result<bool, String> {
     output::table(
         ["NODE", "STATE", "RUNNING", "CONFIRMED", "LAST UPDATE"],
         &cells,
+    );
+    crate::contexts::matrix(
+        answers
+            .iter()
+            .map(|(r, v)| (r.host.name.as_str(), v.as_ref().ok())),
+        inputs,
     );
     if !notes.is_empty() {
         output::line("");

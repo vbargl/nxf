@@ -11,16 +11,37 @@ pub struct Target {
     pub endpoint: Option<String>,
     #[arg(long, requires = "endpoint")]
     /// PEM bundle of trusted server CAs.
-    ca: Option<PathBuf>,
+    pub(crate) ca: Option<PathBuf>,
     #[arg(long, requires = "endpoint")]
     /// Client certificate in PEM format.
-    cert: Option<PathBuf>,
+    pub(crate) cert: Option<PathBuf>,
     #[arg(long, requires = "endpoint")]
     /// Private key matching the client certificate.
-    key: Option<PathBuf>,
+    pub(crate) key: Option<PathBuf>,
 }
 
 impl Target {
+    pub(crate) fn fetch_status(&self, display: bool, inputs: bool) -> Result<Value, String> {
+        self.call(&json!({"op":"status","display":display,"includeInputs":inputs}))
+    }
+
+    pub(crate) fn remote_status(
+        &self,
+        inputs: Option<&[String]>,
+        as_json: bool,
+    ) -> Result<bool, String> {
+        let value = self.fetch_status(!as_json, inputs.is_some())?;
+        if as_json {
+            return self.show(value, true, "status");
+        }
+        self.status(&value);
+        crate::contexts::matrix(
+            std::iter::once((self.node().as_str(), Some(&value))),
+            inputs,
+        );
+        Ok(true)
+    }
+
     fn call(&self, request: &Value) -> Result<Value, String> {
         if let (Some(endpoint), Some(ca), Some(cert), Some(key)) =
             (&self.endpoint, &self.ca, &self.cert, &self.key)
@@ -118,22 +139,8 @@ impl Target {
             }
             return;
         }
-        let state = pending["phase"].as_str().unwrap_or_else(|| {
-            if value["dirty"] == true {
-                "dirty"
-            } else if running.is_null() || confirmed.is_null() {
-                "unknown"
-            } else if running == confirmed {
-                "ready"
-            } else {
-                "different"
-            }
-        });
-        let reboot = match value["rebootRequired"].as_bool() {
-            Some(true) => "yes",
-            Some(false) => "no",
-            None => "-",
-        };
+        let state = phase(value);
+        let reboot = reboot(value);
         output::table(
             ["NODE", "STATE", "RUNNING", "CONFIRMED", "REBOOT"],
             &[[
@@ -181,6 +188,28 @@ impl Target {
     }
 }
 
+pub(crate) fn phase(value: &Value) -> &str {
+    let running = &value["running"];
+    let confirmed = &value["confirmed"];
+    value["pending"]["phase"].as_str().unwrap_or_else(|| {
+        if value["dirty"] == true {
+            "dirty"
+        } else if running.is_null() || confirmed.is_null() {
+            "unknown"
+        } else if running == confirmed {
+            "ready"
+        } else {
+            "different"
+        }
+    })
+}
+pub(crate) fn reboot(value: &Value) -> &str {
+    match value["rebootRequired"].as_bool() {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "-",
+    }
+}
 pub(crate) fn revision(value: &Value) -> String {
     value
         .as_str()
@@ -248,7 +277,7 @@ pub fn use_upgrade() -> bool {
         })
 }
 
-fn public_status() -> Result<Value, String> {
+fn public_status(include_inputs: bool) -> Result<Value, String> {
     let comparison = status::compare().map_err(|_| "Machine status unavailable")?;
     let latest = std::fs::read(state::update_file(&state::updater_dir()))
         .ok()
@@ -266,8 +295,18 @@ fn public_status() -> Result<Value, String> {
         Some(p) if p["phase"] == "trial" => p["revision"].clone(),
         _ => json!(comparison.commit()),
     };
-    Ok(json!({"running":running,"confirmed":confirmed,
-        "pending":pending,"lastUpdate":latest.map(|s|s.results.into_iter().map(|r|r.kind.as_str()).collect::<Vec<_>>())}))
+    let mut result = json!({"running":running,"confirmed":confirmed,
+        "pending":pending,"lastUpdate":latest.map(|s|s.results.into_iter().map(|r|r.kind.as_str()).collect::<Vec<_>>())});
+    if include_inputs {
+        if let Some(lock) = running
+            .as_str()
+            .and_then(|rev| git::show_file(&comparison.dir, rev, "flake.lock").ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+        {
+            result["runningInputs"] = status::pins(&lock);
+        }
+    }
+    Ok(result)
 }
 
 pub fn worker() -> Result<bool, String> {
@@ -292,7 +331,7 @@ pub fn worker() -> Result<bool, String> {
         }
     }
     let result = match request["op"].as_str() {
-        Some("status") => public_status()?,
+        Some("status") => public_status(request["includeInputs"] == true)?,
         Some("read" | "edit" | "upgrade" | "rollback") => transaction::execute(&request)?,
         _ => return Err("Unsupported machine operation".into()),
     };

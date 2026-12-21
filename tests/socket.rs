@@ -495,6 +495,8 @@ fn command_boundary() {
     for args in [
         &["hold", "--reason", "x", "--config", "/tmp/x"][..],
         &["status", "--config=/tmp/x"],
+        &["status", "--all"],
+        &["status", "--context", "test"],
         &["release", "--config", "/tmp/x"],
         &["doctor", "--config=/tmp/x"],
         &["version", "--system", "--config", "/tmp/x"],

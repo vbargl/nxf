@@ -193,7 +193,7 @@ fn input_url(original: &Value) -> String {
 }
 
 /// A root input's locked revision, or how it follows another input.
-fn input_rev(lock: &Value, name: &str) -> String {
+pub(crate) fn input_rev(lock: &Value, name: &str) -> String {
     let Some(reference) = root(lock).and_then(|inputs| inputs.get(name)) else {
         return String::new();
     };

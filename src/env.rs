@@ -65,6 +65,8 @@ pub const TERM: &str = "TERM";
 const NIX_CONFIG: &str = "NIX_CONFIG";
 /// Of the system: the home directory.
 pub const HOME: &str = "HOME";
+/// Of the system: the per-user configuration directory.
+pub const XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
 /// Of the system: the directory of the state of a user.
 pub const XDG_STATE_HOME: &str = "XDG_STATE_HOME";
 /// Of the system: the name of the user.

@@ -730,3 +730,19 @@ fn upgrade_timeout() {
     assert_contains(&result.stdout, "\n  · node-2    not started\n");
     assert_eq!(set.upgraded(), ["node-1.test"]);
 }
+
+/// Input columns follow the requested order and distinguish absent pins from old servers.
+#[test]
+fn input_columns() {
+    let set = machines();
+    set.answers(
+        "node-1",
+        r#"echo '{"runningInputs":{"a":"1234567","b":"abcdef0","c":"omitted"}}'"#,
+    );
+    set.answers("node-2", r#"echo '{"runningInputs":{"a":"7654321"}}'"#);
+    set.answers("node-3", "echo '{}'");
+    let result = set.run(&["status", "--inputs", "b,a"]);
+    result.ok();
+    assert_contains(&result.stdout,"NODE     B         A\nnode-1   abcdef0   1234567\nnode-2   -         7654321\nnode-3   ?         ?");
+    assert!(!result.stdout.contains("omitted"));
+}

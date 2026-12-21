@@ -113,7 +113,7 @@ enum Cmd {
     ApiWorker,
     #[command(hide = true)]
     Recover,
-    /// Show the running system's flake commit and inputs, compared with the checkout.
+    /// Show node status and optionally compare running flake inputs.
     Status {
         #[command(flatten)]
         target: Target,
@@ -126,6 +126,15 @@ enum Cmd {
         /// Print the comparison as JSON, for scripts.
         #[arg(long)]
         json: bool,
+        /// Query every mTLS context in the operator's nxf/contexts.toml.
+        #[arg(long, conflicts_with_all=["context","endpoint","config"])]
+        all: bool,
+        /// Query one named mTLS context.
+        #[arg(long, conflicts_with_all=["endpoint","config"])]
+        context: Option<String>,
+        /// Add running input columns, optionally limited to a list such as nxf,personal.
+        #[arg(long="inputs", num_args=0..=1, value_delimiter=',', value_name="NAMES", conflicts_with_all=["inputs","json","detailed","checkedout"])]
+        columns: Option<Vec<String>>,
         /// Show only these flake inputs.
         inputs: Vec<String>,
         #[command(flatten)]
@@ -435,37 +444,43 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             inputs,
             machines,
             json,
-        } if target.endpoint.is_some() => {
-            if checkedout || detailed || !inputs.is_empty() || machines.config.is_some() {
-                return Err("Remote status accepts only credentials and --json".into());
+            all,
+            context,
+            columns,
+        } => {
+            let selected = columns.as_deref();
+            let names = selected.unwrap_or_default();
+            if names
+                .iter()
+                .enumerate()
+                .any(|(i, name)| name.trim().is_empty() || names[..i].contains(name))
+            {
+                return Err("Supply distinct, non-empty input names".into());
             }
-            target.run(json!({"op":"status"}), json)
-        }
-        Cmd::Status {
-            target: _,
-            checkedout,
-            detailed,
-            json,
-            inputs,
-            machines,
-        } => match machines.config {
-            Some(file) => {
-                if checkedout || detailed || !inputs.is_empty() {
-                    return Err(
-                        "With --config, status shows one row for each machine\nOnly --json can be added."
-                            .to_string(),
-                    );
+            if all || context.is_some() || target.endpoint.is_some() {
+                if checkedout || detailed || !inputs.is_empty() || machines.config.is_some() {
+                    return Err("Remote status accepts --inputs or --json".into());
                 }
-                fleet::status(&file, json)
+                if target.endpoint.is_some() {
+                    return target.remote_status(selected, json);
+                }
+                return crate::contexts::status(context.as_deref(), selected, json);
             }
-            None => status::report(&status::Options {
+            if let Some(file) = machines.config {
+                if checkedout || detailed || !inputs.is_empty() {
+                    return Err("With --config, status shows one row for each machine\nUse --inputs or --json.".into());
+                }
+                return fleet::status(&file, json, selected);
+            }
+            status::report(&status::Options {
                 checkedout,
                 detailed,
                 json,
                 inputs,
+                columns,
             })
-            .map(|()| true),
-        },
+            .map(|()| true)
+        }
         Cmd::Doctor { machines } => match machines.config {
             Some(file) => fleet::each(&file, &["doctor"], "Checks passed", "Checks failed"),
             None => doctor::report().map(|()| true),
@@ -589,8 +604,14 @@ impl Cmd {
         match self {
             Cmd::MachineRequest => true,
             Cmd::Status {
-                machines, target, ..
-            } => machines.config.is_none() && target.endpoint.is_none(),
+                machines,
+                target,
+                all,
+                context,
+                ..
+            } => {
+                !all && context.is_none() && machines.config.is_none() && target.endpoint.is_none()
+            }
             Cmd::Doctor { machines }
             | Cmd::Version {
                 system: true,
@@ -618,7 +639,8 @@ impl Cmd {
     /// which the group of the machine may share.
     fn on_checkout(&self) -> bool {
         match self {
-            Cmd::Status { machines, .. } | Cmd::Doctor { machines } => machines.config.is_none(),
+            Cmd::Status { .. } => self.via_socket(),
+            Cmd::Doctor { machines } => machines.config.is_none(),
             Cmd::Version { system, machines } => *system && machines.config.is_none(),
             Cmd::Init { dir, .. } => {
                 init::directory(dir.as_deref()).is_ok_and(|dir| dir == flake::location().dir)

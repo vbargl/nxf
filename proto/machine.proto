@@ -9,7 +9,7 @@ service Machine {
   rpc Rollback(RollbackRequest) returns (Reply);
 }
 
-message StatusRequest {}
+message StatusRequest { bool include_inputs = 1; }
 message ReadRequest { repeated string secrets = 1; }
 message EditRequest {
   repeated FileChange files = 1;

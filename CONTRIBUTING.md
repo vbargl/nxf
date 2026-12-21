@@ -105,6 +105,7 @@ The existing SSH workflow remains available for legacy fleets and installers.
 | `src/init.rs` | Founding a machine flake from a template |
 | `src/install.rs` | Installing from an installer: disks, nixos-install, host key, records |
 | `src/rollout.rs` | Installing the machines of a hosts file that nxf does not manage |
+| `src/contexts.rs` | Named mTLS targets and the input revision table |
 | `src/status.rs` | The status report, the running system's flake commit and the updater's latest result |
 | `src/doctor.rs` | The doctor's checks |
 | `src/output.rs` | Terminal styles, rows, label columns, phase headings, outcomes, streaming diagnostics, the one document of a run (`data`) and the diversion of its text to standard error (`divert`) |

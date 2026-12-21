@@ -33,7 +33,12 @@ fn credentials(ca: &Path, cert: &Path, key: &Path) -> Result<(Certificate, Ident
     ))
 }
 
-fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<(), Status> {
+enum Role {
+    Admin,
+    Reader,
+}
+
+fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<Role, Status> {
     let chain = request
         .peer_certs()
         .ok_or_else(|| Status::unauthenticated("Client certificate required"))?;
@@ -49,8 +54,8 @@ fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<(), Status> {
     }
     let mut roles = cert.subject().iter_organizational_unit();
     match (roles.next().and_then(|v| v.as_str().ok()), roles.next()) {
-        (Some("admin"), None) => Ok(()),
-        (Some("reader"), None) if status_only => Ok(()),
+        (Some("admin"), None) => Ok(Role::Admin),
+        (Some("reader"), None) if status_only => Ok(Role::Reader),
         _ => Err(Status::permission_denied(
             "Certificate role does not allow this operation",
         )),
@@ -144,8 +149,9 @@ async fn worker(request: Value) -> Answer {
 #[tonic::async_trait]
 impl Machine for Agent {
     async fn status(&self, request: Request<StatusRequest>) -> Answer {
-        authorize(&request, true)?;
-        worker(json!({"op":"status"})).await
+        let role = authorize(&request, true)?;
+        let inputs = request.get_ref().include_inputs && matches!(role, Role::Admin);
+        worker(json!({"op":"status","includeInputs":inputs})).await
     }
 
     async fn read(&self, request: Request<ReadRequest>) -> Answer {
@@ -238,6 +244,11 @@ pub fn call(
         .connect_timeout(Duration::from_secs(10))
         .tls_config(tls)
         .map_err(|e| format!("Client TLS error: {e}"))?;
+    let channel = if request["op"] == "status" {
+        channel.timeout(Duration::from_secs(30))
+    } else {
+        channel
+    };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -255,7 +266,13 @@ pub fn call(
                     .map_err(|e| e.to_string())
             };
             let reply = match request["op"].as_str() {
-                Some("status") => client.status(StatusRequest {}).await,
+                Some("status") => {
+                    client
+                        .status(StatusRequest {
+                            include_inputs: request["includeInputs"] == true,
+                        })
+                        .await
+                }
                 Some("read") => {
                     client
                         .read(ReadRequest {

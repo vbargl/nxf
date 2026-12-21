@@ -241,12 +241,15 @@ pub fn dim(text: &str) -> String {
 
 /// Compute terminal cell widths before adding color. A peer cannot inject escapes.
 pub fn table<const N: usize>(headers: [&str; N], rows: &[[&str; N]]) {
+    table_rows(&headers, rows.iter().map(|r| r.as_slice()));
+}
+
+pub(crate) fn table_rows<'a>(headers: &[&str], rows: impl Iterator<Item = &'a [&'a str]>) {
     use unicode_width::UnicodeWidthStr;
-    let rows: Vec<_> = rows
-        .iter()
-        .map(|row| row.map(|s| crate::text::strip_controls(&strip_ansi(s))))
-        .collect();
-    let mut widths = headers.map(str::len);
+    let clean = |s: &&str| crate::text::strip_controls(&strip_ansi(s));
+    let headers: Vec<_> = headers.iter().map(clean).collect();
+    let rows: Vec<Vec<_>> = rows.map(|row| row.iter().map(clean).collect()).collect();
+    let mut widths: Vec<_> = headers.iter().map(|h| h.as_str().width()).collect();
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.as_str().width());
@@ -254,7 +257,7 @@ pub fn table<const N: usize>(headers: [&str; N], rows: &[[&str; N]]) {
     }
     // Keep a narrow terminal readable without clipping deadlines or node names.
     // Redirected output always uses the full set of columns.
-    let mut visible = N;
+    let mut visible = headers.len();
     if capable_terminal() {
         let available = columns();
         while visible > 1 && widths[..visible].iter().sum::<usize>() + 3 * (visible - 1) > available
@@ -262,10 +265,11 @@ pub fn table<const N: usize>(headers: [&str; N], rows: &[[&str; N]]) {
             visible -= 1;
         }
     }
-    let render = |cells: [&str; N], heading: bool| {
+    let render = |cells: &[String], heading: bool| {
         let mut line = String::new();
-        for (i, cell) in cells.into_iter().take(visible).enumerate() {
-            let style = match (headers[i], cell) {
+        for (i, cell) in cells.iter().take(visible).enumerate() {
+            let cell = cell.as_str();
+            let style = match (headers[i].as_str(), cell) {
                 _ if heading => Some(Style::Bold),
                 ("STATE", "ready" | "confirmed" | "unchanged" | "ok") => Some(Style::Green),
                 ("STATE", "failed" | "error") => Some(Style::RedBold),
@@ -283,11 +287,11 @@ pub fn table<const N: usize>(headers: [&str; N], rows: &[[&str; N]]) {
         }
         self::line(line.trim_end());
     };
-    render(headers, true);
+    render(&headers, true);
     for row in &rows {
-        render(row.each_ref().map(String::as_str), false);
-        for i in visible..N {
-            fact_in(headers[i].len() + 3, headers[i], &row[i]);
+        render(row, false);
+        for i in visible..headers.len() {
+            fact_in(headers[i].len() + 3, &headers[i], &row[i]);
         }
     }
 }

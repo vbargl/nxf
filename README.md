@@ -53,7 +53,10 @@ Use `--json` for scripts. `nxf read` always returns JSON.
 
 | Command | Action |
 | --- | --- |
-| `nxf status` | Show the running system's flake commit and inputs, compare with the checkout |
+| `nxf status` | Show the local node and its running and confirmed revisions |
+| `nxf status --inputs` | Add a table of running input revisions |
+| `nxf status --all --inputs nxf,personal` | Compare selected inputs across all mTLS contexts |
+| `nxf status --context laptop` | Show one named mTLS target |
 | `nxf status --checkedout` | Show the checkout's commit and inputs instead |
 | `nxf status --detailed` | Show both, the running closure size, and the full package diff |
 | `nxf status <input>...` | Show only the named inputs, with any of the flags above |
@@ -226,7 +229,7 @@ it comes, so that a long run stays observable.
   uncommitted changes), `inputs`, `running`, `built` (the system built from
   the committed checkout, or null) and `matches`. For monitoring it also
   prints `revision` (the flake commit of the running system, or null),
-  `rebootRequired`, `hold` (`reason`, `since`, `until`, or null), `bad` (why
+  `runningInputs` (abbreviated pins when known), `rebootRequired`, `hold` (`reason`, `since`, `until`, or null), `bad` (why
   the checkout failed its health check, or null) and `lastUpdate` (the time
   and task results of the last automatic update, or null). It does not mark
   the update summary as read. `lastUpdate` is null for results that another
@@ -467,9 +470,34 @@ after that its row is `timed out after <N> seconds` (`1 second` when the
 limit is 1), and not `unreachable:`. `nxf status --config <file> --json`
 prints one entry for each machine: its `status --json`, or an `error` with
 the text of its failed row.
-With `--config`, status takes only `--json`.
+With `--config`, status also accepts `--inputs` or `--json`.
 On managed machines, the SSH user needs access to the target's local socket
 for `status`, `doctor`, `version --system`, `hold` and `release`.
+
+### Named mTLS contexts
+
+Add one section per machine to `$XDG_CONFIG_HOME/nxf/contexts.toml`
+(default `~/.config/nxf/contexts.toml`). Relative paths start at the
+directory containing that file. Keep private keys in separate files.
+
+```toml
+[contexts.laptop]
+endpoint = "https://laptop.example.org:7443"
+ca = "laptop/ca.pem"
+cert = "laptop/admin.pem"
+key = "laptop/admin-key.pem"
+```
+
+`nxf status --all` queries these machines in parallel. Use
+`nxf status --context laptop` for one machine. Without a target, status
+stays local. Failed machines keep their rows and the command exits nonzero.
+
+Add `--inputs` to show a second table with one column per running input.
+Use `--inputs nxf,personal` to select columns in that order. This also
+works locally, with explicit mTLS credentials and with SSH `--config`.
+In the input table, `-` means absent and `?` means unavailable. Remote
+input revisions require an updated server and an admin certificate.
+Reader certificates still receive node status only.
 
 ### The hosts file
 

@@ -2,6 +2,7 @@
 
 pub mod auto_update;
 pub mod cli;
+mod contexts;
 pub mod doctor;
 pub mod edit;
 pub mod env;

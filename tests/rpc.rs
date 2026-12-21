@@ -60,7 +60,11 @@ fn issue(dir: &Path, name: &str, subject: &str, issuer: Option<&str>) {
 /// Only a trusted, single-role certificate grants access, checked per RPC.
 #[test]
 fn roles() {
-    let fx = fixture();
+    let system = &common::fake_systems().one;
+    let fx = fixture()
+        .with("NXF_SYSTEM", system)
+        .with("XDG_CONFIG_HOME", "/nonexistent");
+    fx.record_build(system);
     let dir = &fx.dir;
     issue(dir, "ca", "/CN=trusted", None);
     issue(dir, "other", "/CN=untrusted", None);
@@ -109,6 +113,62 @@ fn roles() {
             &request,
         )
     };
+    let config = dir.join("nxf");
+    std::fs::create_dir_all(&config).unwrap();
+    let contexts = ["admin", "reader"]
+        .map(|role| {
+            format!(
+                r#"[contexts.{role}]
+endpoint = "{endpoint}"
+ca = "../ca.pem"
+cert = "../{role}.pem"
+key = "../{role}.key"
+"#
+            )
+        })
+        .join("");
+    let file = config.join("contexts.toml");
+    std::fs::write(&file, &contexts).unwrap();
+    let query = |args: &[&str]| {
+        fx.command(args)
+            .env("XDG_CONFIG_HOME", dir)
+            .output()
+            .unwrap()
+    };
+    let nodes = query(&["status", "--all"]);
+    assert!(nodes.status.success(), "{:?}", nodes);
+    assert_eq!(
+        String::from_utf8_lossy(&nodes.stdout)
+            .matches("NODE")
+            .count(),
+        1
+    );
+    let all = query(&["status", "--all", "--inputs", "b,a"]);
+    assert!(all.status.success(), "{:?}", all);
+    let text = String::from_utf8(all.stdout).unwrap();
+    let matrix = text
+        .split(
+            "
+
+",
+        )
+        .nth(1)
+        .unwrap();
+    assert!(matrix.starts_with("NODE     B              A"), "{text}");
+    assert!(
+        matrix.contains(&format!("admin    {}", fx.short("b"))),
+        "{text}"
+    );
+    assert!(matrix.contains("reader   ?"), "{text}");
+    std::fs::write(&file,format!("{contexts}[contexts.offline]\nendpoint='{endpoint}'\nca='missing'\ncert='missing'\nkey='missing'")).unwrap();
+    let one = query(&["status", "--context", "admin", "--inputs"]);
+    assert!(one.status.success(), "{:?}", one);
+    assert!(!String::from_utf8_lossy(&one.stdout).contains("offline"));
+    let partial = query(&["status", "--all", "--json"]);
+    assert!(!partial.status.success());
+    let data: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert!(data["offline"]["error"].is_string());
+    assert_eq!(data["admin"]["confirmed"], fx.head());
     let status = fx
         .command(&[
             "status",
