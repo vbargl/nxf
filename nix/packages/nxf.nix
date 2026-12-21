@@ -9,6 +9,7 @@
   nix,
   openssh,
   protobuf,
+  provision,
   systemd,
 }:
 
@@ -42,7 +43,7 @@ rustPlatform.buildRustPackage {
   doCheck = false;
 
   postInstall = ''
-    wrapProgram $out/bin/nxf --suffix PATH : ${
+    wrapProgram $out/bin/nxf --prefix PATH : ${provision}/bin --suffix PATH : ${
       lib.makeBinPath [
         coreutils
         git

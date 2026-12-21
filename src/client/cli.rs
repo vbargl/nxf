@@ -115,6 +115,17 @@ enum Cmd {
         #[arg(long, value_name = "DIR")]
         files: Option<PathBuf>,
     },
+    /// Generate a CA, server credentials and initial administrator for a new machine.
+    Provision {
+        /// Context name used by nxf config add.
+        name: String,
+        /// New directory for the three files to install in /etc/nxf/pki.
+        #[arg(long, value_name = "DIR")]
+        server_dir: PathBuf,
+        /// DNS name used by clients. Use localhost for SSH tunnels.
+        #[arg(long, default_value = "localhost")]
+        dns_name: String,
+    },
     /// Install the machine a flake describes, from a NixOS installer on that machine.
     Install {
         /// The machine flake, as `nxf init` founds it.
@@ -226,6 +237,7 @@ fn help() -> clap::Command {
             "Provisioning",
             &[
                 ("init", "Create a machine flake from a template"),
+                ("provision", "Generate machine and operator certificates"),
                 ("install", "Install a local machine"),
                 ("rollout", "Install over SSH or upgrade via mTLS"),
                 ("api", "Serve the machine API over mutual TLS"),
@@ -278,6 +290,27 @@ fn refuse(error: clap::Error, json: bool) -> ExitCode {
 fn run_command(command: Cmd) -> Result<bool, String> {
     match command {
         Cmd::Upgrade(args) => args.run(),
+        Cmd::Provision {
+            name,
+            server_dir,
+            dns_name,
+        } => {
+            let operator = crate::client::contexts::operator_dir(&name)?;
+            crate::platform::process::run(
+                std::process::Command::new("nxf-provision")
+                    .arg("--server-dir")
+                    .arg(dns_name)
+                    .arg(&server_dir)
+                    .arg(&operator),
+            )?;
+            output::success("Generated mTLS credentials");
+            output::fact("Server", &server_dir.display().to_string());
+            output::fact("Operator", &operator.display().to_string());
+            output::effect(
+                "Move ca-key.pem to offline storage. Install only the server directory.",
+            );
+            Ok(true)
+        }
         Cmd::Config { config, action } => {
             crate::client::contexts::configure(config.as_deref(), action)
         }

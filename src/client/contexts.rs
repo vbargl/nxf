@@ -64,7 +64,7 @@ fn config_path(path: Option<&Path>) -> Result<PathBuf, String> {
         .ok_or("Cannot locate the nxf configuration directory".into())
 }
 
-fn validate(name: &str, endpoint: &str) -> Result<(), String> {
+fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -75,6 +75,19 @@ fn validate(name: &str, endpoint: &str) -> Result<(), String> {
     {
         return Err(format!("Invalid context name: {name}"));
     }
+    Ok(())
+}
+
+pub(crate) fn operator_dir(name: &str) -> Result<PathBuf, String> {
+    validate_name(name)?;
+    Ok(env::var(env::HOME)
+        .ok_or("Cannot locate home directory")?
+        .join(".local/share/nxf/operators")
+        .join(name))
+}
+
+fn validate(name: &str, endpoint: &str) -> Result<(), String> {
+    validate_name(name)?;
     let uri = endpoint
         .parse::<tonic::codegen::http::Uri>()
         .map_err(|_| format!("Invalid endpoint for {name}"))?;
@@ -161,10 +174,7 @@ pub(crate) fn configure(path: Option<&Path>, action: Option<Action>) -> Result<b
             if config.contexts.contains_key(&name) {
                 return Err(format!("Context {name} already exists"));
             }
-            let base = env::var(env::HOME)
-                .ok_or("Cannot locate home directory")?
-                .join(".local/share/nxf/operators")
-                .join(&name);
+            let base = operator_dir(&name)?;
             let credential = |path: Option<PathBuf>, default: &str| -> Result<PathBuf, String> {
                 let path = path.unwrap_or_else(|| base.join(default));
                 if !path.is_file() {

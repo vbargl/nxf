@@ -9,11 +9,18 @@ All management commands use the [machine API](docs/features/machine-management.m
 over gRPC with mutual TLS, including requests to this computer. The default
 listener is `127.0.0.1:7443`. The module leaves the firewall unchanged.
 
-1. Enable `services.nxf.enable` on the machine and [provision its certificates](docs/features/machine-management.md#set-up-mutual-tls).
-2. Put the operator's CA certificate, client certificate and key in
-   `~/.local/share/nxf/operators/pc/`. Keep the CA signing key offline.
-3. Register the machine and select it. For loopback, the server certificate
-   must include the DNS name `localhost`.
+1. Prepare credentials on the operator computer. Choose a new private
+   directory outside your Git checkout.
+
+   ```sh
+   nxf provision pc --server-dir "$HOME/pc-pki"
+   ```
+
+2. [Install only the server directory](docs/features/machine-management.md#set-up-mutual-tls)
+   as `/etc/nxf/pki` on the machine before enabling `services.nxf.enable`.
+   Move `~/.local/share/nxf/operators/pc/ca-key.pem` to offline storage.
+3. Register the machine and select it. The default certificate covers
+   `localhost` for loopback or an SSH tunnel.
 
 ```sh
 nxf config add pc --endpoint https://localhost:7443

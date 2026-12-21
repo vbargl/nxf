@@ -3,6 +3,7 @@ pkgs.mkShell {
   packages = with pkgs; [
     cargo
     protobuf
+    (import ./packages/provision.nix { inherit pkgs; })
     openssl
     clippy
     rustc

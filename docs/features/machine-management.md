@@ -23,6 +23,24 @@ services.nxf = {
 };
 ```
 
+On the operator computer, generate credentials before the API starts.
+Use a fresh server directory outside the machine flake and any Git checkout.
+
+```sh
+nxf provision pc --server-dir "$HOME/pc-pki"
+```
+
+The server DNS name defaults to `localhost` for loopback and SSH tunnels.
+For a direct connection add `--dns-name pc.example.org`. The context name
+`pc` selects `~/.local/share/nxf/operators/pc/`, where `nxf config add pc`
+looks for credentials. Move its signing key `ca-key.pem` offline.
+
+Transfer only `pc-pki` over a trusted channel to the machine as
+`/etc/nxf/pki` (root-owned, directory mode 0700, files 0600). Remove the
+staging copy after verifying the connection. Generation makes no network
+request, registers no context and refuses existing output directories.
+For a machine that already has credentials, see [rotation](#rotate-certificates).
+
 From a trusted installer, after installing to a mounted target and before
 rebooting, run the following with a new operator directory on separate,
 protected storage. Use the DNS name the client will connect to.
@@ -152,6 +170,7 @@ Boundaries:
 | M8 | A mounted installation | Provision trust | The administrator and server chains validate and the signing key remains outside the target |
 | M9 | An upgrade in progress | Rotate the CA with overlap | The upgrade completes, both issuers work during migration and only the new one works afterward |
 | M10 | A retained revision without a build record | Roll back to a mismatched system | No activation occurs |
+| M11 | A new name and server directory | Run `nxf provision` | Server files validate for localhost, config add finds the admin credentials and a repeat leaves both directories unchanged |
 
 ## Existing verification
 
@@ -163,4 +182,4 @@ Boundaries:
 | M4 | `tests/machine/edit.rs::conflicts`, `tests/machine/transaction.rs::queued_conflict` and `edit_conflict_and_secret_rollback` |
 | M5 | `tests/machine/transaction.rs::recover_confirmation_and_rollback` |
 | M7 | `tests/machine/transaction.rs::failed_edit_activation` |
-| M8 | Flake check `provision` |
+| M8, M11 | Flake check `provision` |
