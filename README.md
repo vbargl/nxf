@@ -972,8 +972,10 @@ checkout on an active machine, restart `nxf-permissions.service` as root.
 Before upgrading from a group-writable checkout, review its contents and Git
 settings. Migration changes permissions and disables Git's group sharing.
 It preserves the existing checkout and state, including any earlier edits.
-Files outside `.git` and `flake.lock`, including `secrets/`, keep their
-ownership and modes. Make sure the service account can read what it needs.
+Regular files outside `.git` and `flake.lock`, including secret files, keep
+their ownership and modes. Managed mode gives the service account ownership
+and write access to nested directories for atomic replacement. Make sure
+the service account can read the files it needs.
 
 A flake that `nxf init` or `nxf install` founds belongs to whoever ran it,
 usually root, because the user `nxf` exists only once the configuration is

@@ -41,6 +41,9 @@ struct TaskCli {
 
 #[derive(clap::Args)]
 struct RunArgs {
+    /// A rollout must never confirm an operator's trial.
+    #[arg(long, hide = true, requires = "json")]
+    fleet: bool,
     /// Print the tasks without running them.
     #[arg(long)]
     dry_run: bool,
@@ -106,6 +109,8 @@ enum Cmd {
     },
     #[command(hide = true)]
     MachineRequest,
+    #[command(hide = true)]
+    ApiWorker,
     #[command(hide = true)]
     Recover,
     /// Show the running system's flake commit and inputs, compared with the checkout.
@@ -296,6 +301,10 @@ fn forward_request(json: bool) -> Option<ExitCode> {
 }
 
 fn run_tasks(args: RunArgs) -> ExitCode {
+    let upgrade = args.words.first().is_some_and(|s| s == "upgrade");
+    if args.fleet && !upgrade {
+        return fail("Fleet mode requires upgrade", args.json);
+    }
     if args.words.is_empty() {
         let mut help = Cli::command().after_help(task_list());
         let _ = help.print_help();
@@ -310,19 +319,20 @@ fn run_tasks(args: RunArgs) -> ExitCode {
             Err(error) => fail(&error, args.json),
         };
     }
-    if args.json
-        && args.words.first().is_some_and(|s| s == "upgrade")
-        && forward::socket().is_some()
-        && !args.refresh
-    {
-        return match Target::default().run(json!({"op":"upgrade","inputs":&args.words[1..]}), true)
-        {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(error) => fail(&error, true),
-        };
-    }
     if let Some(code) = forward_request(args.json) {
         return code;
+    }
+    if upgrade && (managed() || crate::transaction::pending().ok().flatten().is_some()) {
+        if args.refresh {
+            return fail("Managed upgrades do not accept --refresh", args.json);
+        }
+        return match Target::default().run(
+            json!({"op":"upgrade","inputs":&args.words[1..],"fleet":args.fleet}),
+            args.json,
+        ) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => fail(&error, args.json),
+        };
     }
     share_checkout();
     match tasks::run(&args.words, args.json, args.refresh, &commands()) {
@@ -349,6 +359,7 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             key,
         } => crate::rpc::serve(&listen, &ca, &cert, &key).map(|()| true),
         Cmd::MachineRequest => crate::management::worker(),
+        Cmd::ApiWorker => crate::rpc::socket_worker(),
         Cmd::Recover => crate::transaction::execute(&json!({"op":"recover"})).map(|_| true),
         Cmd::Read { target, secrets } => target.run(json!({"op":"read","secrets":secrets}), true),
         Cmd::Edit {
@@ -555,6 +566,7 @@ impl Cmd {
             }
             Cmd::AutoUpdate { .. } => true,
             Cmd::Api { .. }
+            | Cmd::ApiWorker
             | Cmd::MachineRequest
             | Cmd::Recover
             | Cmd::Edit { .. }
@@ -583,18 +595,36 @@ pub(crate) enum SocketRun {
     Command,
 }
 
+fn managed() -> bool {
+    env::text(env::MANAGED).as_deref() == Some("1")
+}
+
 /// Validate the same arguments the child will see, including fleet options.
 pub(crate) fn socket_run(args: &[String]) -> Result<SocketRun, String> {
     let first = args.first().ok_or("No task is given")?;
     let argv = std::iter::once("nxf").chain(args.iter().map(String::as_str));
     if wants_command(first) {
-        if Cli::try_parse_from(argv)
-            .is_ok_and(|cli| cli.command.is_some_and(|cmd| cmd.via_socket()))
+        if let Ok(Cli {
+            command: Some(cmd), ..
+        }) = Cli::try_parse_from(argv)
         {
-            return Ok(SocketRun::Command);
+            if matches!(cmd, Cmd::MachineRequest) && !managed() {
+                return Err("Machine operations require services.nxf.managed".into());
+            }
+            if cmd.via_socket() {
+                return Ok(SocketRun::Command);
+            }
         }
-    } else if TaskCli::try_parse_from(argv).is_ok_and(|cli| !cli.run.words.is_empty()) {
-        return Ok(SocketRun::Tasks);
+    } else if let Ok(cli) = TaskCli::try_parse_from(argv) {
+        if managed() {
+            if cli.run.words.first().is_some_and(|word| word == "upgrade") {
+                return Ok(SocketRun::Command);
+            }
+            return Err("Use nxf upgrade, edit or rollback on a managed machine.".into());
+        }
+        if !cli.run.words.is_empty() {
+            return Ok(SocketRun::Tasks);
+        }
     }
     Err(format!(
         "{first} with these arguments is not allowed on the socket"

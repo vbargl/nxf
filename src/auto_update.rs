@@ -53,26 +53,22 @@ fn verify(tree: Option<&Tree>, previous: &Path) -> Option<Outcome> {
 /// Runs what comes next and adds its results as they come, so that a run
 /// that cannot go on keeps the results of what ran before.
 fn decide(results: &mut Vec<Outcome>) -> Result<(), String> {
-    if crate::transaction::pending()?.is_some() {
-        results.push(outcome(
-            UPDATE,
-            Kind::Skipped,
-            words(&["waiting for trial confirmation"]),
-        ));
+    let lock = state::run_lock()?;
+    // The recovery timer can briefly hold the lock during an open trial.
+    // The atomically published journal is safe to read for the skip reason.
+    let pending = crate::transaction::pending()?;
+    if lock.is_none() || pending.is_some() {
+        let reason = if pending.is_some_and(|p| p["phase"] == "trial") {
+            "waiting for trial confirmation"
+        } else {
+            "another run is going on"
+        };
+        results.push(outcome(UPDATE, Kind::Skipped, words(&[reason])));
         return Ok(());
     }
     if crate::env::text(crate::env::MANAGED).as_deref() == Some("1") {
         return managed(results);
     }
-    // One run at a time: a task that `nxf serve` started holds the lock.
-    let Some(_lock) = state::run_lock()? else {
-        results.push(outcome(
-            UPDATE,
-            Kind::Skipped,
-            vec!["another run is going on".to_string()],
-        ));
-        return Ok(());
-    };
     hold::forget_ended();
     if let Some(hold) = hold::active() {
         results.push(outcome(
@@ -158,7 +154,7 @@ fn managed(results: &mut Vec<Outcome>) -> Result<(), String> {
         .into_iter()
         .filter(|input| strategies.of(input) != strategy::Strategy::Off)
         .collect();
-    let result = crate::transaction::automatic(Some(inputs))?;
+    let result = crate::transaction::automatic_locked(Some(inputs))?;
     for failure in result["failures"].as_array().into_iter().flatten() {
         let input = failure["input"].as_str().ok_or("Missing failed input")?;
         if let Some(kind) = strategies.of(input).outcome() {

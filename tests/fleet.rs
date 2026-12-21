@@ -413,7 +413,18 @@ fn upgrade() {
     assert!(set
         .calls()
         .iter()
-        .all(|call| call.ends_with("nxf --json upgrade")));
+        .all(|call| call.ends_with("nxf --json upgrade --fleet")));
+}
+
+/// A managed canary with nothing to change still allows the next wave.
+#[test]
+fn unchanged_canary() {
+    let set = machines();
+    set.answers("node-1", r#"echo '{"unchanged":true,"revision":"abc"}'"#);
+    let result = set.upgrade(&[]);
+    result.ok();
+    assert_contains(&result.stdout, "node-1    already up to date");
+    assert_eq!(set.upgraded().len(), 3);
 }
 
 /// A failure on the first machine starts no other.
@@ -613,7 +624,7 @@ fn upgrade_batch() {
     assert!(set
         .calls()
         .iter()
-        .all(|call| call.ends_with("nxf --json upgrade b")));
+        .all(|call| call.ends_with("nxf --json upgrade --fleet b")));
 }
 
 /// The first machine is a wave of its own; the others follow in waves of the batch.

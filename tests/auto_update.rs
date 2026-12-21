@@ -15,6 +15,27 @@ fn failure_hook(fx: &mut Fixture, script: &str) {
     fx.set("NXF_HOOKS_DIR", &hooks);
 }
 
+/// A managed run must take the lock before inspecting the live flake.
+#[test]
+fn busy_managed_update_skips_before_reading_inputs() {
+    let fx = fixture().with("NXF_MANAGED", "1");
+    std::fs::create_dir_all(&fx.updater).unwrap();
+    let lock = std::fs::File::create(fx.updater.join("run.lock")).unwrap();
+    lock.lock().unwrap();
+    std::fs::remove_file(fx.checkout.join("flake.lock")).unwrap();
+    fx.run(&["auto-update"]).ok();
+    assert_eq!(
+        details(&saved(&fx)["results"][0]),
+        ["another run is going on"]
+    );
+    std::fs::write(fx.updater.join("transaction.json"), r#"{"phase":"trial"}"#).unwrap();
+    fx.run(&["auto-update"]).ok();
+    assert_eq!(
+        details(&saved(&fx)["results"][0]),
+        ["waiting for trial confirmation"]
+    );
+}
+
 /// A new input revision is built, committed and switched to.
 #[test]
 fn updates_and_switches() {

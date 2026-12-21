@@ -110,11 +110,57 @@ fn managed(dir: &Path) -> Result<bool, String> {
         .any(|n| n == "nxf"))
 }
 
+fn input_url() -> String {
+    env::text(env::NXF_INPUT).unwrap_or_else(|| "github:vbargl/nxf".into())
+}
+
+fn matches_source(source: &Value, expected: &str) -> bool {
+    if source.get("dir").is_some() {
+        return false;
+    }
+    if source["type"] == "git" {
+        return match expected {
+            "github:vbargl/nxf" => matches!(
+                source["url"].as_str(),
+                Some("https://github.com/vbargl/nxf" | "https://github.com/vbargl/nxf.git")
+            ),
+            url if url.starts_with("git+file:///") => source["url"] == url[4..],
+            _ => false,
+        };
+    }
+    if let Some(path) = expected.strip_prefix("path:") {
+        return !path.is_empty() && source["type"] == "path" && source["path"] == path;
+    }
+    expected == "github:vbargl/nxf"
+        && source["type"] == "github"
+        && source.get("url").is_none()
+        && source["owner"] == "vbargl"
+        && source["repo"] == "nxf"
+        && source.get("host").is_none_or(|host| host == "github.com")
+}
+
+/// Check the root's direct input and both sides of its lock, allowing revisions.
+pub fn verify_input(dir: &Path) -> Result<(), String> {
+    let lock = flake::lock(dir)?;
+    let nodes = &lock["nodes"];
+    let root = lock["root"].as_str().ok_or("Missing root in flake.lock")?;
+    let key = nodes[root]["inputs"]["nxf"]
+        .as_str()
+        .ok_or("A direct nxf flake input is required")?;
+    let node = &nodes[key];
+    let expected = input_url();
+    if node.get("flake").is_some_and(|flake| flake != true)
+        || !matches_source(&node["original"], &expected)
+        || !matches_source(&node["locked"], &expected)
+    {
+        return Err(format!("The nxf flake input must refer to {expected}"));
+    }
+    Ok(())
+}
+
 fn reconcile(dir: &Path) -> Result<(), String> {
     flake::write_lock(dir)?;
-    if !managed(dir)? {
-        return Err("The nxf flake input is required".into());
-    }
+    verify_input(dir)?;
     stage(dir, "flake.lock")
 }
 
@@ -147,10 +193,11 @@ pub fn ensure_input(dir: &Path) -> Result<(), String> {
     }
     exclude_secrets(dir)?;
     if managed(dir)? {
-        return Ok(());
+        return verify_input(dir);
     }
     flake::write_lock(dir)?;
     if managed(dir)? {
+        verify_input(dir)?;
         return stage(dir, "flake.lock");
     }
     let mut text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
@@ -208,7 +255,7 @@ fn insert_input(text: &mut String) -> Result<(), String> {
     }
     text.insert_str(
         text.len() - start.len() + 1,
-        "\n  inputs.nxf.url = \"github:vbargl/nxf\";\n",
+        &format!("\n  inputs.nxf.url = {};\n", json!(input_url())),
     );
     Ok(())
 }
@@ -330,7 +377,7 @@ fn files(request: &Value) -> Result<&Vec<Value>, String> {
 }
 
 /// Check the entire request before modifying the private candidate.
-pub fn apply(dir: &Path, request: &Value) -> Result<(), String> {
+pub fn apply(dir: &Path, request: &Value) -> Result<bool, String> {
     let known = tracked(dir)?;
     if dir.join("flake.lock").is_symlink() {
         return Err("Refusing symlink flake.lock".into());
@@ -389,6 +436,7 @@ pub fn apply(dir: &Path, request: &Value) -> Result<(), String> {
     if !conflicts.is_empty() {
         return Err(format!("Edit conflict: {}", conflicts.join(", ")));
     }
+    let secrets_changed = changes.iter().any(|change| change.3);
     for (name, path, content, secret, exists) in changes {
         let write = || -> std::io::Result<()> {
             let mode = if secret || !exists {
@@ -410,8 +458,9 @@ pub fn apply(dir: &Path, request: &Value) -> Result<(), String> {
     }
     if managed(dir)? {
         exclude_secrets(dir)?;
-        reconcile(dir)
+        reconcile(dir)?;
     } else {
-        ensure_input(dir)
+        ensure_input(dir)?;
     }
+    Ok(secrets_changed)
 }

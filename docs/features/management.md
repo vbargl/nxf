@@ -41,9 +41,12 @@ unit, `reader` or `admin`. Readers can see revisions, a pending trial and
 update outcomes. Admins can read and deploy arbitrary Nix code, including
 explicit secret operations. Treat this as root-equivalent access.
 
-Restart `nxf-api.service` after changing credentials, listen address or
-server binary. A switch keeps its current server alive. To revoke trust
-before expiry, rotate the CA and replace credentials on affected machines.
+To revoke client trust, replace the CA and distribute new credentials.
+The module watches the CA, certificate and key files and restarts the
+listener when they change. A switch can restart or remove it too.
+An independent systemd worker finishes each accepted operation. If the
+connection closes, check `nxf status` before retrying. Repeating an
+upgrade while a trial is pending confirms it.
 
 ### Edit
 
@@ -59,7 +62,9 @@ before expiry, rotate the CA and replace credentials on affected machines.
   declarations and leave unchanged inputs pinned.
 - The first managed change adds `inputs.nxf.url` to a plain flake attribute
   set if missing. Explicit output argument sets must accept `nxf` or
-  `...`. Subsequent edits cannot remove that input.
+  `...`. The declared and locked sources must both point directly to
+  `github:vbargl/nxf` or its Git HTTPS equivalent. Revision pins are fine.
+  A different repository, a subdirectory or a `follows` alias is rejected.
 
 Keep `secrets/` outside Git. Use `inputs.nxf.lib.secretPath "key"` to get
 the runtime string `/etc/nixos/secrets/key` for the default checkout.
@@ -75,6 +80,13 @@ confirmed checkout and boot default. The default window is one minute.
 Repeat `nxf upgrade` with the same connection flags and no input names
 to confirm exactly that build. `nxf rollback` cancels a trial immediately.
 After confirmation rollback uses the previous rooted system and Git revision.
+An unchanged upgrade or edit preserves the rollback target. A queued
+confirmation fails if its trial changes while it waits for the lock.
+
+Before activation, nxf checks the running system against the clean Git
+tree. Rollback also checks the retained Git reference and system root.
+When a build record is missing, nxf builds the corresponding checkout
+in isolation to verify the store path. A mismatch stops the operation.
 
 The machine keeps the journal in `/var/lib/nxf/transaction.json`.
 `nxf-recover.timer` checks once a second. Recovery discards interrupted
@@ -108,13 +120,16 @@ Boundaries:
 | M6 | A pending trial | The automatic service starts | Its recorded result is skipped |
 | M7 | New source and secret files | Activation fails | Both disappear from the live checkout |
 | M8 | A mounted installation | Provision trust | The administrator and server chains validate and the signing key remains outside the target |
+| M9 | An upgrade in progress | Replace the client CA | Only the new CA grants access and the accepted upgrade completes |
+| M10 | A retained revision without a build record | Roll back to a mismatched system | No activation occurs |
 
 ## Existing verification
 
 | IDs | Tests |
 | --- | --- |
 | M1 | `tests/rpc.rs::roles` |
-| M2, M3, M6 | `nix/management-check.nix` with real TLS, Git, Nix and systemd and mock nh |
+| M2, M3, M6, M9 | `nix/management-check.nix` with real TLS, Git, Nix and systemd and mock nh |
+| M10 | `tests/transaction.rs::rollback_requires_matching_build` |
 | M4 | `tests/edit.rs::conflicts`, `tests/transaction.rs::queued_conflict` and `edit_conflict_and_secret_rollback` |
 | M5 | `tests/transaction.rs::recover_confirmation_and_rollback` |
 | M7 | `tests/transaction.rs::failed_edit_activation` |

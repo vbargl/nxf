@@ -1,5 +1,5 @@
 //! One machine operation per worker, with the editor always on the client.
-use crate::{edit, forward, git, hold, output, process, rpc, state, status, transaction};
+use crate::{edit, git, hold, output, process, rpc, state, status, transaction};
 use serde_json::{json, Value};
 use std::{io::Read, path::PathBuf, process::Command};
 
@@ -103,15 +103,12 @@ impl Upgrade {
 pub fn use_upgrade() -> bool {
     let args: Vec<_> = std::env::args().skip(2).collect();
     !args.iter().any(|a| a == "--dry-run")
-        && (forward::socket().is_some()
-            || args.iter().any(|a| {
-                matches!(
-                    a.split('=').next(),
-                    Some("--try" | "--timeout" | "--endpoint" | "--ca" | "--cert" | "--key")
-                )
-            })
-            || transaction::pending().ok().flatten().is_some()
-            || crate::env::text(crate::env::MANAGED).as_deref() == Some("1"))
+        && args.iter().any(|a| {
+            matches!(
+                a.split('=').next(),
+                Some("--try" | "--timeout" | "--endpoint" | "--ca" | "--cert" | "--key")
+            )
+        })
 }
 
 fn public_status() -> Result<Value, String> {

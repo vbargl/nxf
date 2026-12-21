@@ -11,8 +11,13 @@ Git identity and flake. A task started by a person used to run under their own
 account, so the same `nxf update` gave a different result for each person,
 for root and for the timer: it asked for credentials only the service holds,
 or failed where the service succeeds, or the other way round. The group `nxf`
-must not be a way to root either, so it has no sudo and cannot become the user
-`nxf`.
+has no sudo and cannot become the user `nxf` through group membership.
+
+The task list below applies to legacy mode. Only managed mode allows
+machine requests over this socket. On a managed PC the group can deploy
+arbitrary Nix code and read secrets. Treat members as administrators.
+Individual build and activation tasks are disabled there. See
+[Direct management](management.md).
 
 The module opens the socket `/run/nxf/nxf.sock`, owned by root and the group
 `nxf`, mode `0660`. Each connection starts `nxf@.service`, which runs

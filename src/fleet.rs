@@ -320,6 +320,9 @@ fn upgraded(reply: &Reply) -> Result<String, String> {
     if reply.code == Some(0) && list.as_ref().is_some_and(|v| v["confirmed"] == true) {
         return Ok("generation confirmed".to_string());
     }
+    if reply.code == Some(0) && list.as_ref().is_some_and(|v| v["unchanged"] == true) {
+        return Ok("already up to date".to_string());
+    }
     let outcomes: Option<Vec<Outcome>> = list
         .as_ref()
         .and_then(|list| list.as_array()?.iter().map(Outcome::from_json).collect());
@@ -367,7 +370,11 @@ pub fn upgrade(file: &Path, hosts: &[Host], inputs: &[String], batch: usize, jso
     if json {
         output::divert();
     }
-    let mut args = vec!["--json".to_string(), "upgrade".to_string()];
+    let mut args = vec![
+        "--json".to_string(),
+        "upgrade".to_string(),
+        "--fleet".to_string(),
+    ];
     args.extend(inputs.iter().cloned());
     let timeout = env::seconds(env::UPGRADE_TIMEOUT, 3 * 3600);
     let width = header(file, hosts);

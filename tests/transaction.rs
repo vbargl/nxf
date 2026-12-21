@@ -8,9 +8,16 @@ use std::process::Command;
 
 fn machine() -> Fixture {
     let systems = fake_systems();
-    let fx = fixture()
-        .with("NXF_SYSTEM", &systems.one)
+    let mut fx = fixture()
+        .with("NXF_INPUT", "path:./nxf")
         .with("NXF_TEST_BUILD", &systems.two);
+    let running = fx.dir.join("running");
+    std::os::unix::fs::symlink(&systems.one, &running).unwrap();
+    fx.set("NXF_SYSTEM", running);
+    common::append(
+        &fx.dir.join("bin/nh"),
+        "\nif [[ $2 == test ]]; then ln -sfn \"$3\" \"$NXF_SYSTEM\"; fi\n",
+    );
     let path = fx.checkout.join("flake.nix");
     let source = fs::read_to_string(&path).unwrap().replacen(
         "{\n",
@@ -23,6 +30,7 @@ fn machine() -> Fixture {
     git(&fx.checkout, &["add", "."]);
     sh("nix", &["flake", "lock", fx.checkout.to_str().unwrap()]);
     commit(&fx.checkout, "managed");
+    fx.record_build(&systems.one);
     fx
 }
 
@@ -64,6 +72,127 @@ fn trial(fx: &Fixture) -> Value {
     call(fx, json!({"op":"upgrade","timeout":120,"inputs":["a"]})).unwrap()
 }
 
+/// Never pair a different checkout with a running system, with or without a record.
+#[test]
+fn mismatched_running() {
+    let fx = machine();
+    fx.record_build(&fake_systems().two);
+    let request = json!({"op":"upgrade"});
+    assert!(call(&fx, request.clone())
+        .unwrap_err()
+        .contains("does not match"));
+    assert!(fx.nh_calls().is_empty());
+    fs::remove_file(fx.systems().join(fx.tree())).unwrap();
+    assert!(call(&fx, request).unwrap_err().contains("does not match"));
+    assert_eq!(fx.nh_actions(), ["build"]);
+}
+
+/// A verified rebuild allows an unrecorded, matching system to be managed.
+#[test]
+fn unknown_running() {
+    let fx = machine().with("NXF_TEST_BUILD", &fake_systems().one);
+    fs::remove_file(fx.systems().join(fx.tree())).unwrap();
+    call(&fx, json!({"op":"upgrade"})).unwrap();
+    assert_eq!(fx.nh_actions(), ["build"]);
+    assert_eq!(
+        fs::read_link(fx.systems().join(fx.tree())).unwrap(),
+        fake_systems().one
+    );
+}
+
+/// Neither an unchanged upgrade nor replaying an edit consumes the rollback target.
+#[test]
+fn preserve_previous() {
+    let fx = machine();
+    let original = fx.head();
+    let edit = json!({"op":"edit","files":[{"path":"new.nix","content":"{}"}]});
+    call(&fx, edit.clone()).unwrap();
+    call(&fx, edit).unwrap();
+    let reply = call(&fx, json!({"op":"upgrade","fleet":true})).unwrap();
+    assert_eq!(reply["unchanged"], true);
+    assert_eq!(reply["revision"], fx.head());
+    assert_eq!(fx.nh_actions(), ["build", "test", "boot"]);
+    call(&fx, json!({"op":"rollback"})).unwrap();
+    assert_eq!(fx.head(), original);
+}
+
+/// A lost build record must not let an unrelated retained system through.
+#[test]
+fn rollback_requires_matching_build() {
+    let fx = machine();
+    let record = fx.systems().join(fx.tree());
+    call(
+        &fx,
+        json!({"op":"edit","files":[{"path":"new.nix","content":"{}"}]}),
+    )
+    .unwrap();
+    let current = fx.head();
+    fs::remove_file(record).unwrap();
+    assert!(call(&fx, json!({"op":"rollback"}))
+        .unwrap_err()
+        .contains("disagree"));
+    assert_eq!(fx.head(), current);
+    assert_eq!(fx.nh_actions(), ["build", "test", "boot", "build"]);
+}
+
+/// Confirmation refuses a changed candidate before writing the boot default.
+#[test]
+fn changed_candidate() {
+    let fx = machine();
+    trial(&fx);
+    let journal: Value =
+        serde_json::from_slice(&fs::read(fx.updater.join("transaction.json")).unwrap()).unwrap();
+    let staged = fx
+        .dir
+        .join(journal["stage"].as_str().unwrap())
+        .join("flake");
+    common::append(&staged.join("flake.nix"), "\n# external mutation\n");
+    assert!(call(&fx, json!({"op":"upgrade"}))
+        .unwrap_err()
+        .contains("uncommitted"));
+    assert_eq!(fx.nh_actions(), ["build", "test"]);
+    call(&fx, json!({"op":"rollback"})).unwrap();
+}
+
+/// A queued confirmation cannot start a new upgrade when the trial disappears.
+#[test]
+fn queued_confirmation() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let fx = machine();
+    trial(&fx);
+    let path = fx.updater.join("run.lock");
+    let lock = fs::File::open(&path).unwrap();
+    lock.lock().unwrap();
+    let mut child = fx
+        .command(&["machine-request"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(child.stdin.take().unwrap(), "{}", json!({"op":"upgrade"})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let fds = format!("/proc/{}/fd", child.id());
+    while !fs::read_dir(&fds)
+        .unwrap()
+        .flatten()
+        .any(|fd| fs::read_link(fd.path()).is_ok_and(|p| p == path))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "confirmation did not reach the lock"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fs::remove_file(fx.updater.join("transaction.json")).unwrap();
+    drop(lock);
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("pending trial changed"));
+    assert_eq!(fx.nh_actions(), ["build", "test"]);
+}
+
 /// One unavailable input leaves its pin intact while other updates are deployed.
 #[test]
 fn independent_inputs() {
@@ -100,6 +229,7 @@ fn confirm_exact_candidate() {
     assert_eq!(pending["previous"]["revision"], head);
     assert_eq!(fx.nh_actions(), ["build", "test"]);
     assert!(call(&fx, json!({"op":"upgrade","inputs":["a"]})).is_err());
+    assert!(call(&fx, json!({"op":"upgrade","inputs":[],"fleet":true})).is_err());
     assert_eq!(
         call(&fx, json!({"op":"automatic"})).unwrap()["skipped"],
         "waiting for trial confirmation"
@@ -165,6 +295,7 @@ fn recover_confirmation_and_rollback() {
 #[test]
 fn failed_build() {
     let fx = machine().with("NXF_TEST_NH_FAIL_ACTION", "build");
+    fx.bump(&["a"]);
     let head = fx.head();
     assert!(call(&fx, json!({"op":"upgrade"})).is_err());
     assert_eq!(fx.head(), head);
@@ -227,6 +358,7 @@ fn queued_conflict() {
     fs::write(fx.checkout.join("flake.nix"), &winner).unwrap();
     git(&fx.checkout, &["add", "flake.nix"]);
     commit(&fx.checkout, "concurrent writer");
+    fx.record_build(&fake_systems().one);
     assert!(child.try_wait().unwrap().is_none());
     drop(lock);
     let output = child.wait_with_output().unwrap();
@@ -259,6 +391,9 @@ fn failed_edit_activation() {
 #[test]
 fn edit_conflict_and_secret_rollback() {
     let fx = machine();
+    let original = fx.head();
+    fx.bump(&["a"]);
+    call(&fx, json!({"op":"upgrade"})).unwrap();
     let secret = fx.checkout.join("secrets/key");
     call(
         &fx,
@@ -270,6 +405,10 @@ fn edit_conflict_and_secret_rollback() {
     assert!(!fx.checkout.join("x.nix").exists());
     assert!(git(&fx.checkout, &["ls-files", "secrets"]).is_empty());
     call(&fx, json!({"op":"rollback"})).unwrap();
+    assert_eq!(fx.head(), original);
     assert_eq!(fs::read_to_string(secret).unwrap(), "current");
-    assert_eq!(fx.nh_actions(), ["build", "test", "boot", "test", "boot"]);
+    assert_eq!(
+        fx.nh_actions(),
+        ["build", "test", "boot", "build", "test", "boot", "test", "boot"]
+    );
 }

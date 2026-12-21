@@ -60,7 +60,7 @@ let
   };
 
   # The command alone, with no timer.
-  command = system { services.nxf.enable = true; };
+  command = system { services.nxf.managed = true; };
 
   unit = config: name: config.systemd.units.${name}.text;
 

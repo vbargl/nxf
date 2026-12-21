@@ -7,6 +7,83 @@ use nxf::edit;
 use serde_json::json;
 use std::fs;
 
+fn with_input(url: &str) -> bool {
+    if std::env::var("NXF_INPUT").as_deref() == Ok(url) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env("NXF_INPUT", url)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    false
+}
+
+/// Validate pinned official sources and reject aliases, mirrors and subdirectories.
+#[test]
+fn identity() {
+    if !with_input("github:vbargl/nxf") {
+        return;
+    }
+    let fx = fixture();
+    let source = json!({"type":"github","owner":"vbargl","repo":"nxf","rev":"a".repeat(40)});
+    let lock = json!({"root":"machine","nodes":{"machine":{"inputs":{"nxf":"nxf_2"}},"nxf_2":{"original":source,"locked":source}}});
+    let check = |value: &serde_json::Value| {
+        fs::write(fx.checkout.join("flake.lock"), value.to_string()).unwrap();
+        edit::verify_input(&fx.checkout)
+    };
+    check(&lock).unwrap();
+    for key in ["original", "locked"] {
+        for field in ["owner", "repo", "host", "dir"] {
+            let mut other = lock.clone();
+            other["nodes"]["nxf_2"][key][field] = json!("elsewhere");
+            assert!(check(&other).is_err());
+        }
+    }
+    let mut other = lock.clone();
+    other["nodes"]["nxf_2"]["flake"] = json!(false);
+    assert!(check(&other).is_err());
+    let mut other = lock.clone();
+    other["nodes"]["machine"]["inputs"]["nxf"] = json!(["nxf_2"]);
+    assert!(check(&other).is_err());
+    let mut git_lock = lock;
+    for key in ["original", "locked"] {
+        git_lock["nodes"]["nxf_2"][key] =
+            json!({"type":"git","url":"https://github.com/vbargl/nxf.git"});
+    }
+    check(&git_lock).unwrap();
+}
+
+/// Bootstrap against a real Git input without contacting GitHub.
+#[test]
+fn bootstrap() {
+    let fx = fixture();
+    let source = fx.dir.join("a");
+    fs::write(source.join("flake.nix"), "{ outputs = _: {}; }").unwrap();
+    commit(&source, "fixture flake");
+    if std::env::var_os("NXF_TEST_BOOTSTRAP").is_some() {
+        edit::ensure_input(&fx.checkout).unwrap();
+        edit::verify_input(&fx.checkout).unwrap();
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "bootstrap"])
+        .env("NXF_TEST_BOOTSTRAP", "1")
+        .env("NXF_INPUT", format!("git+file://{}", source.display()))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 /// Run the editor in a child with its own EDITOR, and retain only failed edits.
 #[test]
 fn document() {
@@ -51,6 +128,9 @@ fn document() {
 /// A first edit can introduce the input directly without fetching a second copy.
 #[test]
 fn first_edit() {
+    if !with_input("path:./nxf") {
+        return;
+    }
     let fx = fixture();
     let dir = &fx.checkout;
     let mut request = edit::read(dir, &json!({})).unwrap();
@@ -92,6 +172,9 @@ fn managed() -> Fixture {
 /// Ignore untouched stale files, accept converged edits and stage only sources.
 #[test]
 fn merge() {
+    if !with_input("path:./nxf") {
+        return;
+    }
     let fx = managed();
     let dir = &fx.checkout;
     let lock = fs::read(dir.join("flake.lock")).unwrap();
@@ -121,14 +204,17 @@ fn merge() {
         .last_mut()
         .unwrap();
     secret["content"] = json!(null);
-    edit::apply(dir, &explicit).unwrap();
-    edit::apply(dir, &explicit).unwrap();
+    assert!(edit::apply(dir, &explicit).unwrap());
+    assert!(!edit::apply(dir, &explicit).unwrap());
     assert!(!dir.join("secrets/token").exists());
 }
 
 /// A blind write conflicts even at identical content and force never overrides a SHA.
 #[test]
 fn conflicts() {
+    if !with_input("path:./nxf") {
+        return;
+    }
     let fx = managed();
     let dir = &fx.checkout;
     fs::create_dir(dir.join("secrets")).unwrap();
@@ -181,6 +267,9 @@ fn paths() {
 /// Force cannot remove the mandatory input.
 #[test]
 fn required_input() {
+    if !with_input("path:./nxf") {
+        return;
+    }
     let fx = managed();
     let mut request = edit::read(&fx.checkout, &json!({})).unwrap();
     request["force"] = json!(true);

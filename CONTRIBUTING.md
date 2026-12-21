@@ -71,7 +71,9 @@ The existing SSH workflow remains available for legacy fleets and installers.
   targets alone.
 - Share command classification between the CLI and server. The server
   accepts tasks and local `status`, `doctor`, `version --system`, `hold`
-  and `release` only. Parse arguments before spawning. Reject fleet requests
+  and `release` in legacy mode. Only managed sockets accept the internal
+  machine request and route upgrades through the transaction engine.
+  Parse arguments before spawning. Reject fleet orchestration requests
   including every form of `--config`. Keep help and dry runs client-side.
 - Use the service environment and the kernel's peer UID for per-user unread
   summaries. Never retry a failed socket request locally. Standalone use

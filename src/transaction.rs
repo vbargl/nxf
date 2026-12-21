@@ -76,6 +76,52 @@ fn check_secrets(dir: &Path, revision: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn verify_checkout(dir: &Path, generation: &Value) -> Result<state::Tree, String> {
+    let tree = git::clean_tree(dir).ok_or("The retained checkout has uncommitted changes")?;
+    if git::head(dir)? != field(generation, "revision")? {
+        return Err("The retained checkout no longer matches the recorded revision".into());
+    }
+    Ok(tree)
+}
+
+fn verify_root(generation: &Value) -> Result<(), String> {
+    let name = field(generation, "root")?;
+    if !matches!(name, "retained-a" | "retained-b" | "trial-system")
+        || fs::canonicalize(state::updater_dir().join(name)).map_err(io)?
+            != Path::new(field(generation, "path")?)
+    {
+        return Err("Retained system root does not match the recorded generation".into());
+    }
+    Ok(())
+}
+
+/// Reconstruct an unknown generation only in the isolated copy.
+fn verify_build(dir: &Path, generation: &Value) -> Result<bool, String> {
+    let tree = verify_checkout(dir, generation)?;
+    let system = Path::new(field(generation, "path")?);
+    let recorded = state::remembered().into_iter().find(|r| r.tree == tree);
+    let built = match recorded {
+        Some(record) => record.system,
+        None => {
+            let built = nixos::build(dir, &flake::configuration(dir)?)?;
+            verify_checkout(dir, generation)?;
+            if built == system {
+                state::remember(&tree, system);
+            }
+            built
+        }
+    };
+    Ok(built == system)
+}
+
+fn verify_original(dir: &Path, generation: &Value) -> Result<(), String> {
+    if !verify_build(dir, generation)? || nixos::running() != Path::new(field(generation, "path")?)
+    {
+        return Err("The running system does not match the confirmed checkout".into());
+    }
+    Ok(())
+}
+
 fn root(name: &str, path: &Path) -> Result<(), String> {
     if !path.starts_with("/nix/store") || !path.is_dir() {
         return Err(format!("Invalid system path {}", path.display()));
@@ -144,6 +190,12 @@ impl Checkout {
 
     fn cleanup(&self, data: &Value) -> Result<(), String> {
         let stage = self.stage(data)?;
+        // After this point recovery must not depend on either temporary root.
+        if data["phase"] != "cleaning" {
+            let mut finalizing = data.clone();
+            finalizing["phase"] = json!("cleaning");
+            save(JOURNAL, &finalizing)?;
+        }
         process::run(
             self.command("rm")
                 .args(["-rf", "--one-file-system", "--"])
@@ -220,18 +272,28 @@ impl Checkout {
             field(&data["previous"], "root")?,
             Path::new(field(&data["previous"], "path")?),
         )?;
-        git(&dir, &["update-ref", "refs/nxf/previous", "HEAD"])?;
+        verify_original(&dir, &data["previous"])?;
+        let mut secret_change = false;
         let system = match field(request, "op")? {
             "rollback" => {
                 let previous = load(PREVIOUS)?.ok_or("No confirmed generation to roll back to")?;
                 let revision = field(&previous, "revision")?;
+                verify_root(&previous)?;
+                if git(&dir, &["rev-parse", "refs/nxf/previous"])? != revision {
+                    return Err(
+                        "Retained rollback revision does not match its Git reference".into(),
+                    );
+                }
                 check_secrets(&dir, revision)?;
                 git(&dir, &["reset", "--hard", revision])?;
+                if !verify_build(&dir, &previous)? {
+                    return Err("Rollback revision and system disagree".into());
+                }
                 PathBuf::from(field(&previous, "path")?)
             }
             op => {
                 if op == "edit" {
-                    edit::apply(&dir, request)?;
+                    secret_change = edit::apply(&dir, request)?;
                 } else {
                     edit::ensure_input(&dir)?;
                     let inputs: Vec<String> = serde_json::from_value(
@@ -258,6 +320,7 @@ impl Checkout {
                     } else {
                         flake::update(&dir, &inputs, false)?;
                     }
+                    edit::verify_input(&dir)?;
                 }
                 git(&dir, &["add", "--", "flake.lock"])?;
                 if !git(&dir, &["ls-files", "--", "secrets"])?.is_empty() {
@@ -266,17 +329,13 @@ impl Checkout {
                 if !git(&dir, &["diff", "--cached", "--name-only"])?.is_empty() {
                     git(&dir, &["commit", "--quiet", "-m", &format!("nxf {op}")])?;
                 }
+                if !secret_change && git::head(&dir)? == field(&data["previous"], "revision")? {
+                    return Ok(Some("the confirmed revision is already running".into()));
+                }
                 if automatic {
                     let tree = git::clean_tree(&dir).ok_or("Candidate is dirty")?;
                     if let Some(reason) = state::bad(&tree) {
                         return Ok(Some(format!("this revision failed its health check ({reason}); waiting for a newer one")));
-                    }
-                    if git::clean_tree(&self.live).as_ref() == Some(&tree)
-                        && state::remembered()
-                            .iter()
-                            .any(|r| r.tree == tree && r.system == nixos::running())
-                    {
-                        return Ok(Some("the confirmed revision is already running".into()));
                     }
                 }
                 let configuration = flake::configuration(&dir)?;
@@ -288,12 +347,17 @@ impl Checkout {
             return Err("Candidate changed during build".into());
         }
         data["path"] = json!(system);
-        data["revision"] = json!(git(&dir, &["rev-parse", "HEAD"])?);
-        if automatic
-            && data["path"] == data["previous"]["path"]
-            && data["revision"] == data["previous"]["revision"]
-        {
-            return Ok(Some("the confirmed revision is already running".into()));
+        data["root"] = json!("trial-system");
+        data["revision"] = json!(git::head(&dir)?);
+        if data["revision"] != data["previous"]["revision"] {
+            git(
+                &dir,
+                &[
+                    "update-ref",
+                    "refs/nxf/previous",
+                    field(&data["previous"], "revision")?,
+                ],
+            )?;
         }
         data["inode"] = json!(fs::metadata(&dir).map_err(io)?.ino());
         process::run(Command::new("sync").arg("-f").arg(&dir))?;
@@ -320,31 +384,63 @@ impl Checkout {
 
     fn confirm(&self, data: &mut Value) -> Result<Value, String> {
         let system = Path::new(field(data, "path")?).to_owned();
+        let stage = self.stage(data)?.join("flake");
+        let published = data["inode"] == fs::metadata(&self.live).map_err(io)?.ino();
+        let candidate = if published { &self.live } else { &stage };
+        if data["inode"] != fs::metadata(candidate).map_err(io)?.ino() {
+            return Err("The retained candidate was replaced".into());
+        }
+        verify_checkout(candidate, data)?;
+        verify_root(data)?;
+        if !published {
+            verify_checkout(&self.live, &data["previous"])?;
+        }
+        if data["phase"] != "confirming" && nixos::running() != system {
+            return Err("The tested candidate is no longer running".into());
+        }
         data["phase"] = json!("confirming");
         save(JOURNAL, data)?;
         // The decision survives reboot even if the boot default had not changed.
-        if data["boot"] != boot_id()? && nixos::running() != system {
+        if nixos::running() != system {
             nixos::activate("test", &system)?;
+            if nixos::running() != system {
+                return Err("Failed to reactivate the retained system".into());
+            }
         }
         nixos::activate("boot", &system)?;
         self.publish(data, true)?;
-        let tree = git::clean_tree(&self.live).ok_or("Cannot identify the confirmed tree")?;
+        let tree = verify_checkout(&self.live, data)?;
         state::remember(&tree, &system);
-        save(PREVIOUS, &data["previous"])?;
+        if data["revision"] != data["previous"]["revision"] {
+            save(PREVIOUS, &data["previous"])?;
+        }
         self.cleanup(data)?;
         Ok(json!({"confirmed":true,"path":system,"revision":data["revision"]}))
     }
 
     fn revert(&self, data: &Value) -> Result<Value, String> {
+        verify_root(&data["previous"])?;
         if data["edit"] == true {
             self.publish(data, false)?;
         }
         if data["boot"] == boot_id()? {
             nixos::activate("test", Path::new(field(&data["previous"], "path")?))?;
         }
+        verify_checkout(&self.live, &data["previous"])?;
+        if nixos::running() != Path::new(field(&data["previous"], "path")?) {
+            return Err("The previous system is not running".into());
+        }
         self.cleanup(data)?;
         Ok(json!({"reverted":true,"revision":data["previous"]["revision"]}))
     }
+}
+
+fn plain_upgrade(request: &Value) -> bool {
+    request["op"] == "upgrade"
+        && request["fleet"] != true
+        && request["timeout"].is_null()
+        && (request.get("inputs").is_none()
+            || request["inputs"].as_array().is_some_and(Vec::is_empty))
 }
 
 fn locked(request: &Value, failures: Option<&mut Vec<Value>>) -> Result<Value, String> {
@@ -355,10 +451,7 @@ fn locked(request: &Value, failures: Option<&mut Vec<Value>>) -> Result<Value, S
         return Ok(json!({"idle":true}));
     }
     let checkout = Checkout::open()?;
-    let confirmation = op == "upgrade"
-        && request["timeout"].is_null()
-        && (request.get("inputs").is_none()
-            || request["inputs"].as_array().is_some_and(Vec::is_empty));
+    let confirmation = plain_upgrade(request) && !automatic;
     if let Some(mut data) = journal {
         checkout.stage(&data)?;
         match field(&data, "phase")? {
@@ -367,6 +460,14 @@ fn locked(request: &Value, failures: Option<&mut Vec<Value>>) -> Result<Value, S
                 if op == "recover" || confirmation {
                     return Ok(result);
                 }
+            }
+            "cleaning" => {
+                checkout.cleanup(&data)?;
+                return if op == "recover" {
+                    Ok(json!({"cleaned":true}))
+                } else {
+                    Err("Finished interrupted cleanup. Check nxf status and retry.".into())
+                };
             }
             "preparing" => {
                 checkout.cleanup(&data)?;
@@ -426,7 +527,13 @@ fn locked(request: &Value, failures: Option<&mut Vec<Value>>) -> Result<Value, S
         Ok(None) => {}
         other => {
             checkout.cleanup(&data)?;
-            return other.map(|reason| json!({"skipped":reason}));
+            return other.map(|reason| {
+                if automatic {
+                    json!({"skipped":reason})
+                } else {
+                    json!({"unchanged":true,"revision":data["previous"]["revision"],"message":reason})
+                }
+            });
         }
     }
     data["phase"] = json!("testing");
@@ -444,6 +551,10 @@ fn locked(request: &Value, failures: Option<&mut Vec<Value>>) -> Result<Value, S
             .revert(&data)
             .map_err(|why| format!("{error}\nReactivation failed: {why}"))?;
         return Err(error);
+    }
+    if nixos::running() != Path::new(field(&data, "path")?) {
+        checkout.revert(&data)?;
+        return Err("The tested candidate did not become the running system".into());
     }
     if automatic {
         match health::check() {
@@ -482,14 +593,34 @@ fn locked(request: &Value, failures: Option<&mut Vec<Value>>) -> Result<Value, S
 
 /// A queued writer validates its submitted base only after taking the machine lock.
 pub fn execute(request: &Value) -> Result<Value, String> {
+    let observed = if plain_upgrade(request) {
+        observed_trial()?
+    } else {
+        None
+    };
     let _lock = state::wait_lock()?;
+    if plain_upgrade(request) && observed != observed_trial()? {
+        return Err("The pending trial changed while waiting. Check nxf status.".into());
+    }
     locked(request, None)
+}
+
+fn observed_trial() -> Result<Option<String>, String> {
+    load(JOURNAL)?
+        .filter(|data| data["phase"] == "trial" || data["phase"] == "confirming")
+        .map(|data| field(&data, "stage").map(str::to_owned))
+        .transpose()
 }
 
 pub fn automatic(inputs: Option<Vec<String>>) -> Result<Value, String> {
     let Some(_lock) = state::run_lock()? else {
         return Ok(json!({"skipped":"another run is going on"}));
     };
+    automatic_locked(inputs)
+}
+
+/// The caller holds the machine lock across strategy selection and execution.
+pub fn automatic_locked(inputs: Option<Vec<String>>) -> Result<Value, String> {
     if pending()?.is_some() {
         return Ok(json!({"skipped":"waiting for trial confirmation"}));
     }

@@ -412,8 +412,48 @@ in
   };
 
   config = lib.mkMerge [
+    (lib.mkIf cfg.managed { services.nxf.enable = true; })
     (lib.mkIf cfg.api.enable {
-      services.nxf.enable = true;
+      systemd.sockets.nxf-worker = {
+        wantedBy = [ "sockets.target" ];
+        listenStreams = [ "/run/nxf/worker.sock" ];
+        socketConfig = {
+          Accept = true;
+          SocketMode = "0600";
+          SocketUser = group;
+          MaxConnections = 16;
+          RemoveOnStop = true;
+        };
+      };
+      systemd.services."nxf-worker@" = {
+        wants = [ "nxf-permissions.service" ];
+        after = [ "nxf-permissions.service" ];
+        restartIfChanged = false;
+        stopIfChanged = false;
+        unitConfig.X-StopOnRemoval = false;
+        path = runPath;
+        environment = runEnvironment;
+        serviceConfig = runService // {
+          StandardInput = "socket";
+          StandardOutput = "socket";
+          StandardError = "journal";
+          ExecStart = "${lib.getExe cfg.package} api-worker";
+        };
+      };
+      systemd.paths.nxf-credentials = {
+        wantedBy = [ "multi-user.target" ];
+        pathConfig.PathChanged = [
+          cfg.api.ca
+          cfg.api.cert
+          cfg.api.key
+        ];
+      };
+      systemd.services.nxf-credentials = {
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${config.systemd.package}/bin/systemctl try-restart nxf-api.service";
+        };
+      };
       assertions = [
         {
           assertion =
@@ -427,6 +467,7 @@ in
         }
       ];
       systemd.services.nxf-api = {
+        requires = [ "nxf-worker.socket" ];
         description = "Manage this machine over mutual TLS";
         wantedBy = [ "multi-user.target" ];
         wants = [
@@ -437,11 +478,9 @@ in
           "network-online.target"
           "nxf-permissions.service"
         ];
-        restartIfChanged = false;
-        stopIfChanged = false;
-        unitConfig.X-StopOnRemoval = false;
-        path = runPath;
-        environment = runEnvironment;
+        environment = runEnvironment // {
+          NXF_API_SOCKET = "/run/nxf/worker.sock";
+        };
         serviceConfig = runService // {
           LoadCredential = [
             "ca:${cfg.api.ca}"
@@ -461,6 +500,7 @@ in
         after = [ "nxf-permissions.service" ];
         unitConfig = {
           ConditionPathExists = "/var/lib/nxf/transaction.json";
+          StartLimitIntervalSec = 0;
           X-StopOnRemoval = false;
         };
         restartIfChanged = false;
@@ -596,6 +636,11 @@ in
           # Five digits also clear the old setgid bit on directories.
           chmod 00700 "$flake"
           chown ${group}:${group} "$flake"
+          ${lib.optionalString cfg.managed ''
+            # Atomic replacement needs write access to the parent, including legacy directories.
+            ${pkgs.findutils}/bin/find "$flake" -xdev -mindepth 1 -name .git -prune -o \
+              -type d -exec chown --no-dereference ${group}:${group} {} + -exec chmod u+rwx {} +
+          ''}
           reject_link "$flake/flake.lock"
           if [ -e "$flake/flake.lock" ]; then
             chown ${group}:${group} "$flake/flake.lock"

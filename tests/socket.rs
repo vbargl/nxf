@@ -412,6 +412,42 @@ fn no_server() {
     assert!(fx.nh_calls().is_empty());
 }
 
+/// An existing socket grants legacy tasks, even if the caller asks for managed mode.
+#[test]
+fn legacy_socket() {
+    let (mut fx, path) = machine_with(&[("NXF_MANAGED", Path::new("0"))]);
+    fx.set("NXF_MANAGED", "1");
+    let mut raw = request(&["machine-request"]);
+    raw.env.push(("NXF_MANAGED".into(), "1".into()));
+    assert!(matches!(ask(&path, &raw).as_slice(), [Frame::Refused(_)]));
+    for args in [&["read"][..], &["rollback"], &["upgrade", "--try"]] {
+        let response = fx.run(args);
+        assert_ne!(response.code, 0);
+        assert_contains(&response.stderr, "require services.nxf.managed");
+    }
+    let result = fx.run(&["upgrade", "--json"]);
+    result.ok();
+    assert!(serde_json::from_str::<serde_json::Value>(&result.stdout)
+        .unwrap()
+        .is_array());
+    assert!(fx.nh_actions().contains(&"switch".to_owned()));
+}
+
+/// Managed mode belongs to the service. Internal API workers never run on the user socket.
+#[test]
+fn managed_socket() {
+    let (mut fx, path) = machine_with(&[("NXF_MANAGED", Path::new("1"))]);
+    fx.set("NXF_MANAGED", "0");
+    fx.run(&["read"]).ok();
+    for args in [&["api-worker"][..], &["switch"], &["build"]] {
+        assert!(matches!(
+            ask(&path, &request(args)).as_slice(),
+            [Frame::Refused(_)]
+        ));
+    }
+    assert!(fx.nh_actions().is_empty());
+}
+
 /// The service uses its own state and checks out the same flake for all commands.
 #[test]
 fn managed_commands() {
@@ -638,6 +674,7 @@ fn takes_only_the_look() {
         ("TERM", "of-the-client"),
         ("NO_COLOR", "1"),
         ("NXF_FLAKE", "/nonexistent-client"),
+        ("NXF_API_SOCKET", "/nonexistent-client"),
         ("HOME", "/nonexistent-client"),
         ("NXF_STATE", "/nonexistent-client"),
         ("GIT_AUTHOR_NAME", "nonexistent-client"),
@@ -830,7 +867,8 @@ fn incomplete_request_expires() {
         .unwrap();
     let start = Instant::now();
     stream.write_all(&[b'H', 0]).unwrap();
-    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    // read_to_end retries EINTR when another test sends a terminal signal.
+    assert_eq!(stream.take(1).read_to_end(&mut Vec::new()).unwrap(), 0);
     assert!(start.elapsed() >= Duration::from_secs(9));
     assert!(start.elapsed() < Duration::from_secs(14));
 }

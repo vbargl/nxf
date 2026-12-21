@@ -10,7 +10,7 @@ now, without waiting for each timer or logging in to each one, and wants a
 bad update to stop at the first machine that shows it.
 
 `nxf rollout --config <file> --upgrade` runs the task `nxf upgrade` on each
-machine over ssh, as `nxf --json upgrade`, in the order of the machines'
+machine over ssh, as `nxf --json upgrade --fleet`, in the order of the machines'
 names. The order compares bytes, so `node-10` comes before `node-2`. The
 first machine in that order upgrades alone, as a canary. When it succeeds,
 the others follow in waves of `--batch` machines (default 1). A wave runs to
@@ -30,6 +30,12 @@ one, its `error` and `details`. The README section
 
 Boundaries:
 
+- The internal `--fleet` flag prevents a rollout from confirming a pending
+  trial. A pending trial fails that machine's upgrade. Older targets that
+  do not recognize this flag refuse the command. There is no retry without
+  the flag. Upgrade the rollout client first, then upgrade older targets
+  individually. Older clients send an ordinary upgrade that can confirm a
+  trial.
 - It is the manual task on each machine. Holds, input strategies, the check
   and failure hooks and the health checks do not apply, and the results are
   not saved as the automatic update.
@@ -52,11 +58,11 @@ Boundaries:
 
 | ID | Given | When | Then |
 | --- | --- | --- | --- |
-| U1: All machines upgrade | Three managed machines and a new revision of an input | `rollout --upgrade` runs | Each machine runs `nxf --json upgrade`, the first alone and then one at a time; each row is `inputs updated, switched` or `no input changed, switched`; the outcome is `3 machines upgraded`; the exit status is 0 |
+| U1: All machines upgrade | Three managed machines and a new revision of an input | `rollout --upgrade` runs | Each machine runs `nxf --json upgrade --fleet`, the first alone and then one at a time; each row reports the confirmed generation or legacy task result; the outcome is `3 machines upgraded`; the exit status is 0 |
 | U2: The canary fails | The first machine's switch fails | `rollout --upgrade` runs | Only the first machine was asked; its row is `switch failed:` with the cause; the other rows are `not started`; the outcome is `Upgrade failed on 1 of 3 machines` with `Not started: <names>. Run the rollout again once the failure is fixed.`; the exit status is 1 |
 | U3: A machine does not answer | The second machine is unreachable | `rollout --upgrade` runs | The first upgrades; the row of the second is `unreachable:` with the last line ssh printed; the row of the third is `not started`; the outcome is `Upgrade failed on 1 of 3 machines`; the exit status is 1 |
 | U4: A wave runs to its end | `--batch 2` and the second machine fails | `rollout --upgrade --batch 2` runs | The second and third machines run in one wave, so the third has a `✓` row; the outcome is `Upgrade failed on 1 of 3 machines` without a `Not started` line; the exit status is 1 |
-| U5: Inputs are passed on | Inputs named after `--upgrade` | `rollout --upgrade b` runs | Every machine runs `nxf --json upgrade b` |
+| U5: Inputs are passed on | Inputs named after `--upgrade` | `rollout --upgrade b` runs | Every machine runs `nxf --json upgrade --fleet b` |
 | U6: Mixed options are refused | `--upgrade` with an install option, `--batch 0`, or `--batch` or inputs without `--upgrade` | The command is given | No ssh connection is made. With an install option or `--batch 0` the error names the argument and the exit status is 2. With `--template` and `--batch` or inputs the outcome is `Inputs and --batch belong to the upgrade` and the exit status is 1; without `--template` the error asks for it and the exit status is 2 |
 | U7: An unknown input | An input that the first machine's flake does not have | `rollout --upgrade <input>` runs | The first machine's row is `Unknown task or input: <input>`, the `error` of its refusal as JSON, without the lines beneath it; the other rows are `not started`; the exit status is 1 |
 | U8: A second run after a failed wave | An earlier run upgraded the first machine and failed on the second | `rollout --upgrade` runs again | Every machine is asked again, in the same order and from the first; a machine that finds no new revision and switches has the row `no input changed, switched` |

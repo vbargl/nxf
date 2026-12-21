@@ -14,6 +14,8 @@ pub const SOCKET: &str = "NXF_SOCKET";
 pub const CLIENT_UID: &str = "NXF_CLIENT_UID";
 pub const EDITOR: &str = "EDITOR";
 pub const MANAGED: &str = "NXF_MANAGED";
+pub const NXF_INPUT: &str = "NXF_INPUT";
+pub const API_SOCKET: &str = "NXF_API_SOCKET";
 /// Setting: the seconds each hook has to end; 60.
 pub const HOOK_TIMEOUT: &str = "NXF_HOOK_TIMEOUT";
 /// Setting: the seconds ssh has to connect to a machine; 10.

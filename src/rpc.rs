@@ -1,5 +1,8 @@
 //! Direct machine management over mutually authenticated gRPC.
 
+use crate::env;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::{fs, path::Path, process::Command, time::Duration};
 
 use serde_json::{json, Value};
@@ -54,30 +57,75 @@ fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<(), Status> {
     }
 }
 
+fn execute(input: &str) -> Result<Vec<u8>, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let output = crate::process::feed(
+        Command::new(exe)
+            .arg("machine-request")
+            .env(crate::env::SOCKET, ""),
+        input,
+    )?;
+    if !output.status.success() {
+        return Err(crate::process::tail(&String::from_utf8_lossy(
+            &output.stderr,
+        )));
+    }
+    Ok(output.stdout)
+}
+
+/// A separate systemd unit owns the transaction even if it replaces the listener.
+pub fn socket_worker() -> Result<bool, String> {
+    let mut input = String::new();
+    std::io::stdin()
+        .take(MAX_MESSAGE as u64 + 1)
+        .read_to_string(&mut input)
+        .map_err(|e| e.to_string())?;
+    if input.len() > MAX_MESSAGE {
+        return Err("Request too large".into());
+    }
+    let (code, body) = match execute(&input) {
+        Ok(data) => (0, data),
+        Err(error) => (1, error.into_bytes()),
+    };
+    let mut out = std::io::stdout().lock();
+    out.write_all(&[code])
+        .and_then(|_| out.write_all(&body))
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn dispatch(input: &str) -> Result<Vec<u8>, String> {
+    let Some(path) = env::var(env::API_SOCKET) else {
+        return execute(input);
+    };
+    let mut socket = UnixStream::connect(path).map_err(|e| e.to_string())?;
+    let mut code = [0];
+    let mut body = Vec::new();
+    socket
+        .write_all(input.as_bytes())
+        .and_then(|_| socket.shutdown(std::net::Shutdown::Write))
+        .and_then(|_| socket.read_exact(&mut code))
+        .and_then(|_| socket.take(MAX_MESSAGE as u64 + 1).read_to_end(&mut body))
+        .map_err(|e| e.to_string())?;
+    if code[0] != 0 {
+        return Err(String::from_utf8_lossy(&body).into_owned());
+    }
+    Ok(body)
+}
+
 async fn worker(request: Value) -> Answer {
     let status_only = request["op"] == "status";
-    let output = tokio::task::spawn_blocking(move || {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        crate::process::feed(
-            Command::new(exe)
-                .arg("machine-request")
-                .env(crate::env::SOCKET, ""),
-            &request.to_string(),
-        )
-    })
-    .await
-    .map_err(|_| Status::internal("Machine worker stopped"))?
-    .map_err(|_| Status::internal("Cannot start machine worker"))?;
-    if !output.status.success() {
-        if status_only {
-            return Err(Status::failed_precondition("Machine status unavailable"));
-        }
-        let error = String::from_utf8_lossy(&output.stderr);
-        return Err(Status::failed_precondition(crate::process::tail(&error)));
-    }
-    Ok(Response::new(Reply {
-        json: output.stdout,
-    }))
+    let output = tokio::task::spawn_blocking(move || dispatch(&request.to_string()))
+        .await
+        .map_err(|_| Status::internal("Machine worker stopped"))?
+        .map_err(|e| {
+            Status::failed_precondition(if status_only {
+                "Machine status unavailable".to_string()
+            } else {
+                e
+            })
+        })?;
+    Ok(Response::new(Reply { json: output }))
 }
 
 #[tonic::async_trait]
