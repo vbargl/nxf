@@ -34,7 +34,7 @@ fn help() {
         help.ok();
         assert_contains(&help.stdout, "Usage: nxf upgrade");
         assert_contains(&help.stdout, "--timeout");
-        assert_contains(&help.stdout, "--endpoint");
+        assert_contains(&help.stdout, "--context");
     }
 }
 
@@ -45,10 +45,7 @@ fn commands_reject_tasks() {
     let fx = fixture();
     for (args, cause) in [
         (&["version", "update"][..], "unexpected argument 'update'"),
-        (
-            &["status", "--detailed", "update"],
-            "unexpected argument 'update'",
-        ),
+        (&["status", "update"], "unexpected argument 'update'"),
         (&["doctor", "update"], "unexpected argument 'update'"),
         (
             &["init", "machine", "more", "--template", "x#y"],
@@ -285,4 +282,25 @@ fn group_sharing() {
     fx.set("NXF_FLAKE", fx.checkout.clone());
     run(&fx, &["release", "--config", hosts.to_str().unwrap()]);
     assert_eq!(std::fs::read_to_string(log).unwrap(), "0022\n");
+}
+
+/// Client commands accept connection parameters only through named contexts.
+#[test]
+fn context_only() {
+    let fx = fixture();
+    for cmd in ["status", "read", "edit", "upgrade", "rollback"] {
+        let help = fx.run(&[cmd, "--help"]);
+        help.ok();
+        for flag in [
+            "--endpoint",
+            "--ca",
+            "--cert",
+            "--key",
+            "--checkedout",
+            "--detailed",
+        ] {
+            assert!(!help.stdout.contains(flag), "{cmd} {flag}");
+            assert_eq!(fx.run(&[cmd, flag]).code, 2, "{cmd} {flag}");
+        }
+    }
 }

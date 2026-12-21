@@ -1,5 +1,5 @@
 //! One machine operation per worker, with the editor always on the client.
-use crate::{edit, git, hold, output, process, rpc, state, status, transaction};
+use crate::{edit, git, hold, output, process, state, status, transaction};
 use serde_json::{json, Value};
 use std::{io::Read, path::PathBuf, process::Command};
 
@@ -7,31 +7,21 @@ use std::{io::Read, path::PathBuf, process::Command};
 #[group(multiple = true)]
 pub struct Target {
     /// Read mTLS contexts from one TOML file.
-    #[arg(long, value_name="FILE", conflicts_with_all=["local","endpoint"])]
+    #[arg(long, value_name = "FILE", conflicts_with = "local")]
     pub config: Option<PathBuf>,
     /// Use a named mTLS context for this command.
-    #[arg(long, conflicts_with = "endpoint")]
+    #[arg(long)]
     pub context: Option<String>,
     /// Ignore the selected context and operate on this machine.
-    #[arg(long,conflicts_with_all=["endpoint","context"])]
+    #[arg(long, conflicts_with = "context")]
     pub local: bool,
-    /// Direct HTTPS address of a managed PC.
-    #[arg(long, requires_all=["ca","cert","key"])]
-    pub endpoint: Option<String>,
-    #[arg(long, requires = "endpoint")]
-    /// PEM bundle of trusted server CAs.
-    pub(crate) ca: Option<PathBuf>,
-    #[arg(long, requires = "endpoint")]
-    /// Client certificate in PEM format.
-    pub(crate) cert: Option<PathBuf>,
-    #[arg(long, requires = "endpoint")]
-    /// Private key matching the client certificate.
-    pub(crate) key: Option<PathBuf>,
+    #[arg(skip)]
+    pub(crate) remote: Option<crate::contexts::Entry>,
 }
 
 impl Target {
     pub(crate) fn select(&mut self) -> Result<(), String> {
-        if self.endpoint.is_none() && self.context.is_none() && !self.local {
+        if self.context.is_none() && !self.local {
             self.context = crate::contexts::current(self.config.as_deref())?;
         }
         Ok(())
@@ -72,10 +62,11 @@ impl Target {
     }
 
     fn call(&self, request: &Value) -> Result<Value, String> {
-        if let (Some(endpoint), Some(ca), Some(cert), Some(key)) =
-            (&self.endpoint, &self.ca, &self.cert, &self.key)
-        {
-            return rpc::call(endpoint, ca, cert, key, request);
+        if let Some(remote) = &self.remote {
+            return remote.call(request);
+        }
+        if self.context.is_some() || self.config.is_some() {
+            return Err("Unresolved remote context".into());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let response = process::feed(
@@ -110,10 +101,7 @@ impl Target {
     }
 
     fn node(&self) -> String {
-        self.endpoint
-            .as_deref()
-            .map(|url| url.trim_start_matches("https://").to_owned())
-            .unwrap_or_else(crate::nixos::hostname)
+        self.context.clone().unwrap_or_else(crate::nixos::hostname)
     }
 
     fn show(&self, value: Value, json: bool, op: &str) -> Result<bool, String> {
@@ -122,7 +110,7 @@ impl Target {
         } else if value["phase"] == "trial" {
             self.trial(&value, &value["previous"]["revision"]);
             if value["rebootRequired"] == true
-                || (self.endpoint.is_none() && crate::nixos::reboot_required())
+                || (self.remote.is_none() && crate::nixos::reboot_required())
             {
                 output::attention("Restart needed after confirmation");
             }
@@ -150,7 +138,7 @@ impl Target {
         let confirmed = &value["confirmed"];
         if pending["phase"] == "trial" {
             self.trial(pending, confirmed);
-            if self.endpoint.is_some() && value["rebootRequired"] == true {
+            if self.remote.is_some() && value["rebootRequired"] == true {
                 output::attention("Restart needed after confirmation");
             }
             return;
@@ -185,22 +173,15 @@ impl Target {
             ]],
         );
         output::line("");
-        let mut flags = if self.endpoint.is_none() {
-            String::from(" --local")
-        } else {
-            String::new()
+        let mut flags = match &self.context {
+            Some(name) => format!(" --context {}", crate::ssh::quoted(name)),
+            None => " --local".to_string(),
         };
-        if let (Some(url), Some(ca), Some(cert), Some(key)) =
-            (&self.endpoint, &self.ca, &self.cert, &self.key)
-        {
-            for (name, arg) in [
-                ("endpoint", url.as_str()),
-                ("ca", &ca.to_string_lossy()),
-                ("cert", &cert.to_string_lossy()),
-                ("key", &key.to_string_lossy()),
-            ] {
-                flags.push_str(&format!(" --{name} {}", crate::ssh::quoted(arg)));
-            }
+        if let Some(file) = &self.config {
+            flags.push_str(&format!(
+                " --config {}",
+                crate::ssh::quoted(&file.to_string_lossy())
+            ));
         }
         output::line("Confirm before the deadline or the previous system will be restored.");
         output::fact("Confirm", &format!("nxf upgrade{flags}"));
@@ -285,16 +266,7 @@ pub fn use_upgrade() -> bool {
             matches!(
                 a.split('=').next(),
                 Some(
-                    "-h" | "--help"
-                        | "--try"
-                        | "--timeout"
-                        | "--config"
-                        | "--context"
-                        | "--local"
-                        | "--endpoint"
-                        | "--ca"
-                        | "--cert"
-                        | "--key"
+                    "-h" | "--help" | "--try" | "--timeout" | "--config" | "--context" | "--local"
                 )
             )
         })

@@ -168,31 +168,6 @@ pub fn changes(old: &Path, new: &Path) -> Result<Vec<(&'static str, String)>, St
     Ok(facts)
 }
 
-/// The closure size of a system in bytes.
-pub fn size(system: &Path) -> Result<u64, String> {
-    let output = process::run(
-        Command::new("nix")
-            .args([
-                "path-info",
-                "--json",
-                "--json-format",
-                "1",
-                "--closure-size",
-            ])
-            .arg(system),
-    )?;
-    let info: Value = serde_json::from_slice(&output.stdout).map_err(|err| err.to_string())?;
-    let first = match &info {
-        Value::Object(paths) => paths.values().next(),
-        Value::Array(paths) => paths.first(),
-        _ => None,
-    };
-    first
-        .and_then(|path| path.get("closureSize"))
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "nix path-info reported no closure size".to_string())
-}
-
 /// The command of systemd. NXF_SYSTEMCTL stands in for it in tests.
 pub fn systemctl() -> PathBuf {
     env::path(env::SYSTEMCTL, "systemctl")

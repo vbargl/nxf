@@ -3,64 +3,8 @@
 mod common;
 
 use common::{assert_contains, fixture, hostname, names};
-use nxf::flake::{self, InputRow, InputUpdate};
+use nxf::flake::{self, InputUpdate};
 use serde_json::json;
-
-/// Input rows carry revisions, sources and differences from another lock.
-#[test]
-fn input_rows() {
-    let lock = json!({
-        "root": "root",
-        "version": 7,
-        "nodes": {
-            "root": {"inputs": {"gh": "gh", "path": "path", "same": "same", "follows": ["gh"]}},
-            "gh": {"locked": {"rev": "0123456789abcdef"}, "original": {"type": "github", "owner": "o", "repo": "r"}},
-            "path": {"locked": {"narHash": "sha256-abcdefghijkl"}, "original": {"type": "path", "path": "/src"}},
-            "same": {"locked": {"rev": "ffffffffffffffff"}, "original": {"type": "git", "url": "https://x/y"}},
-        }
-    });
-    let row = |name: &str, rev: &str, url: &str, change: Option<&str>| InputRow {
-        name: name.to_string(),
-        rev: rev.to_string(),
-        url: url.to_string(),
-        change: change.map(str::to_string),
-    };
-    let mut other = lock.clone();
-    other["nodes"]["gh"]["locked"]["rev"] = json!("aaaaaaaaaaaaaaaa");
-    assert_eq!(
-        flake::input_rows(&lock, &[], Some(&other)),
-        [
-            row(
-                "gh",
-                "0123456789ab",
-                "https://github.com/o/r",
-                Some("→ aaaaaaaaaaaa in the checkout")
-            ),
-            row("path", "sha256-abcde", "/src", None),
-            row("same", "ffffffffffff", "https://x/y", None),
-            row("follows", "follows gh", "", None),
-        ]
-    );
-    assert_eq!(
-        flake::input_rows(&lock, &names(&["same"]), None),
-        [row("same", "ffffffffffff", "https://x/y", None)]
-    );
-    assert!(flake::input_rows(&lock, &names(&["missing"]), None).is_empty());
-    let mut removed = other.clone();
-    removed["nodes"]["root"]["inputs"]
-        .as_object_mut()
-        .unwrap()
-        .shift_remove("gh");
-    assert_eq!(
-        flake::input_rows(&lock, &names(&["gh"]), Some(&removed)),
-        [row(
-            "gh",
-            "0123456789ab",
-            "https://github.com/o/r",
-            Some("not in the checkout")
-        )]
-    );
-}
 
 /// Update summaries compare full pins and include added and removed inputs.
 #[test]

@@ -19,8 +19,7 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 - nxf has no dependency on any particular configuration repository. The
   package and the NixOS module in this flake are all a machine needs.
 - Reuse data that already exists instead of generating more: the lockfile in
-  Git history for input revisions, nh and dix for builds and package diffs,
-  `nix path-info` for sizes.
+  Git history for input revisions, nh for builds and dix for package diffs.
 - nxf finds its flake like nh: `NXF_FLAKE`, defaulting to `/etc/nixos`. It
   needs no registry entry.
 - `nxf status` and `nxf doctor` build nothing, and status evaluates nothing.

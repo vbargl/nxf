@@ -106,8 +106,13 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl start nxf-api.service")
     machine.wait_for_open_port(7443)
 
+    registered = set()
     def cli(command, role="admin", ca="ca.pem"):
-        return "nxf " + command + f" --endpoint https://localhost:7443 --ca {ca} --cert {role}.pem --key {role}-key.pem"
+        name = f"{role}-{ca}"
+        if name not in registered:
+            machine.succeed(pki + f"nxf config add {name} --endpoint https://localhost:7443 --ca {ca} --cert {role}.pem --key {role}-key.pem")
+            registered.add(name)
+        return f"nxf {command} --context {name}"
 
     def request(command, role="admin"):
         return json.loads(machine.succeed(pki + cli(command, role)))

@@ -18,10 +18,3 @@ fn changes() {
     let same = nixos::changes(&built.one, &built.one).unwrap();
     assert_eq!(same[0], ("Packages", "no changes".to_string()));
 }
-
-/// The closure of a system with more content is larger.
-#[test]
-fn size() {
-    let built = fake_systems();
-    assert!(nixos::size(&built.two).unwrap() > nixos::size(&built.one).unwrap());
-}

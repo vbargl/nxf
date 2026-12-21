@@ -178,20 +178,6 @@ fn follows(reference: &Value) -> Option<String> {
     )
 }
 
-fn input_url(original: &Value) -> String {
-    let field = |name: &str| original.get(name).and_then(Value::as_str).unwrap_or("");
-    match field("type") {
-        "github" => format!("https://github.com/{}/{}", field("owner"), field("repo")),
-        "gitlab" => format!("https://gitlab.com/{}/{}", field("owner"), field("repo")),
-        kind => ["url", "path"]
-            .iter()
-            .map(|name| field(name))
-            .find(|value| !value.is_empty())
-            .unwrap_or(kind)
-            .to_string(),
-    }
-}
-
 /// A root input's locked revision, or how it follows another input.
 pub(crate) fn input_rev(lock: &Value, name: &str) -> String {
     let Some(reference) = root(lock).and_then(|inputs| inputs.get(name)) else {
@@ -246,53 +232,6 @@ pub fn input_updates(before: &Value, after: &Value, only: &[String]) -> Vec<Inpu
             },
             changed: input_pin(before, &name) != input_pin(after, &name),
             name,
-        })
-        .collect()
-}
-
-/// A root input as status shows it.
-#[derive(Debug, PartialEq, Eq)]
-pub struct InputRow {
-    pub name: String,
-    pub rev: String,
-    /// Where the input comes from; empty for an input that follows another.
-    pub url: String,
-    /// How the other lock differs: its revision, or that it lacks the input.
-    pub change: Option<String>,
-}
-
-/// Root inputs, all or only the given ones, with their revisions and
-/// sources. With another lock, says which inputs differ from it.
-pub fn input_rows(lock: &Value, only: &[String], other: Option<&Value>) -> Vec<InputRow> {
-    root_inputs(lock)
-        .into_iter()
-        .filter(|name| only.is_empty() || only.contains(name))
-        .map(|name| {
-            let rev = input_rev(lock, &name);
-            let reference = root(lock).and_then(|inputs| inputs.get(&name));
-            let url = match reference {
-                Some(reference) if !reference.is_array() => node(lock, reference)
-                    .and_then(|node| node.get("original"))
-                    .map(input_url)
-                    .unwrap_or_default(),
-                _ => String::new(),
-            };
-            let change = match other {
-                None => None,
-                Some(other) if !root_inputs(other).contains(&name) => {
-                    Some("not in the checkout".to_string())
-                }
-                Some(other) => {
-                    let next = input_rev(other, &name);
-                    (next != rev).then(|| format!("→ {next} in the checkout"))
-                }
-            };
-            InputRow {
-                name,
-                rev,
-                url,
-                change,
-            }
         })
         .collect()
 }

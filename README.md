@@ -21,11 +21,12 @@ local management only.
 | Confirm a trial, or upgrade if none is pending | `nxf upgrade` |
 | Cancel a trial or restore the previous generation | `nxf rollback` |
 
-Use the same commands remotely with the four connection flags below.
+Register the connection once and select it by name.
 
 ```sh
-nxf status --endpoint https://pc.example.org:7443 \
+nxf config add pc --endpoint https://pc.example.org:7443 \
   --ca ca.pem --cert admin.pem --key admin-key.pem
+nxf status --context pc
 ```
 
 For [planned CA rotation](docs/features/management.md#rotate-certificates),
@@ -46,7 +47,7 @@ saber   ready   7f7df1f   7f7df1f     no
 
 During a trial the table shows the candidate, the confirmed revision and
 the deadline in the client's time zone. A dash means information is
-unavailable. Use `--detailed` locally for store paths and package changes.
+unavailable.
 Use `--json` for scripts. `nxf read` always returns JSON.
 
 `nxf` is the Rust successor of `glue` from `vbargl/nixfiles`.
@@ -58,8 +59,6 @@ Use `--json` for scripts. `nxf read` always returns JSON.
 | `nxf status --inputs` | Add a table of running input revisions |
 | `nxf status --all --inputs nxf,personal` | Compare selected inputs across all mTLS contexts |
 | `nxf status --context laptop` | Show one named mTLS target |
-| `nxf status --checkedout` | Show the checkout's commit and inputs instead |
-| `nxf status --detailed` | Show both, the running closure size, and the full package diff |
 | `nxf status --inputs nxf,personal` | Select input columns in this order |
 | `nxf status --json` | Print the comparison as JSON, for scripts |
 | `nxf doctor` | Check that nxf can work on this machine |
@@ -317,8 +316,7 @@ That is all status needs:
 
 Nothing is evaluated or built, so status returns at once. Builds with
 uncommitted changes are not recorded, and a record disappears when its system
-is garbage-collected. A system built some other way, such as a plain
-`nixos-rebuild`, shows `nixos-version --configuration-revision` instead.
+is garbage-collected. Without a matching build record, the running revision is unknown.
 
 Below the first line, status says when something needs attention:
 
@@ -456,7 +454,7 @@ from its directory.
 
 **Selecting a context changes the target of writes.** `nxf config use laptop`
 sets the default for `status`, `read`, `edit`, `upgrade` and `rollback`.
-Use `--context NAME`, explicit endpoint credentials or `--local` for one
+Use `--context NAME` or `--local` for one
 command. By default these commands run locally. Automatic updates and
 SSH rollouts ignore the selection.
 
@@ -474,8 +472,7 @@ parallel. Failed machines keep their rows and the command exits nonzero.
 
 Add `--inputs` to show a second table with one column per running input.
 Use `--inputs nxf,personal` to select columns in that order. This also
-works locally and with explicit mTLS credentials. Local `--checkedout` and
-`--detailed` accept the same input filter.
+works locally and with a named mTLS context.
 In the input table, `-` means absent and `?` means unavailable. Remote
 input revisions require an updated server and an admin certificate.
 A reader certificate can query node status. Asking for input revisions with

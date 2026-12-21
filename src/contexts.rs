@@ -22,7 +22,7 @@ struct Config {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+pub(crate) struct Entry {
     endpoint: String,
     ca: PathBuf,
     cert: PathBuf,
@@ -52,6 +52,12 @@ pub(crate) enum Action {
     },
     /// Forget a context without deleting its credential files.
     Remove { name: String },
+}
+
+impl Entry {
+    pub(crate) fn call(&self, request: &Value) -> Result<Value, String> {
+        crate::rpc::call(&self.endpoint, &self.ca, &self.cert, &self.key, request)
+    }
 }
 
 fn config_path(path: Option<&Path>) -> Result<PathBuf, String> {
@@ -235,17 +241,17 @@ fn load(path: Option<&Path>, selected: Option<&str>) -> Result<Vec<(String, Targ
         .contexts
         .into_iter()
         .filter(|(name, _)| selected.is_none_or(|s| s == name))
-        .map(|(name, e)| {
-            (
-                name,
-                Target {
-                    endpoint: Some(e.endpoint),
-                    ca: Some(dir.join(e.ca)),
-                    cert: Some(dir.join(e.cert)),
-                    key: Some(dir.join(e.key)),
-                    ..Target::default()
-                },
-            )
+        .map(|(name, mut entry)| {
+            entry.ca = dir.join(entry.ca);
+            entry.cert = dir.join(entry.cert);
+            entry.key = dir.join(entry.key);
+            let target = Target {
+                context: Some(name.clone()),
+                config: path.map(|_| file.clone()),
+                remote: Some(entry),
+                ..Target::default()
+            };
+            (name, target)
         })
         .collect())
 }
@@ -259,11 +265,10 @@ pub(crate) fn named(path: Option<&Path>, name: &str) -> Result<Target, String> {
 
 pub(crate) fn status(
     path: Option<&Path>,
-    selected: Option<&str>,
     inputs: Option<&[String]>,
     as_json: bool,
 ) -> Result<bool, String> {
-    let targets = load(path, selected)?;
+    let targets = load(path, None)?;
     let answers: Vec<_> = std::thread::scope(|scope| {
         let jobs: Vec<_> = targets
             .iter()
@@ -290,8 +295,7 @@ pub(crate) fn status(
         for (name, result) in answers {
             values[name] = result.unwrap_or_else(|e| json!({"error":e}));
         }
-        let value = selected.map_or(&values, |name| &values[name]);
-        output::data(&serde_json::to_string_pretty(value).unwrap_or_default());
+        output::data(&serde_json::to_string_pretty(&values).unwrap_or_default());
         return Ok(ok);
     }
     let mut notes = Vec::new();

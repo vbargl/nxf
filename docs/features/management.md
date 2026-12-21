@@ -58,7 +58,7 @@ one identity per connection.
    cat ca.pem new-ca.pem > next.pem && mv next.pem ca.pem
    ```
 
-2. Give each operator both public CAs in their CLI `--ca` file and a new
+2. Give each operator both public CAs in the CA file registered with `nxf config add` and a new
    client certificate and key. Check `nxf status` with each new identity.
    Operators still using only the old CA can connect during this step.
 3. Once all clients trust the new CA, install the new server certificate

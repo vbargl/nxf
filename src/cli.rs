@@ -125,17 +125,11 @@ enum Cmd {
     Status {
         #[command(flatten)]
         target: Target,
-        /// Show the checkout's revisions instead of the running system's.
-        #[arg(long)]
-        checkedout: bool,
-        /// Show both, and the full package diff.
-        #[arg(long)]
-        detailed: bool,
         /// Print the comparison as JSON, for scripts.
         #[arg(long)]
         json: bool,
         /// Query every mTLS context in the operator's nxf/contexts.toml.
-        #[arg(long, conflicts_with_all=["context","endpoint","local"])]
+        #[arg(long, conflicts_with_all=["context","local"])]
         all: bool,
         /// Show input revisions, optionally limited to a list such as nxf,personal.
         #[arg(long, num_args=0..=1, value_delimiter=',', value_name="NAMES", conflicts_with="json")]
@@ -299,7 +293,7 @@ fn help() -> clap::Command {
             text.push_str(&format!("  {command:<15}{about}\n"));
         }
     }
-    text.push_str("\nExamples:\n  nxf status --detailed\n  nxf upgrade --try --timeout 2m\n  nxf upgrade\n  nxf update nixpkgs home-manager\n\n");
+    text.push_str("\nExamples:\n  nxf status --inputs\n  nxf upgrade --try --timeout 2m\n  nxf upgrade\n  nxf update nixpkgs home-manager\n\n");
     text.push_str(&task_list());
     text.push_str(
         "  Standalone upgrade runs update and switch. Managed upgrades support trials.\n",
@@ -461,8 +455,6 @@ fn run_command(command: Cmd) -> Result<bool, String> {
         Cmd::Rollback { target, json } => target.resolve()?.run(json!({"op":"rollback"}), json),
         Cmd::Status {
             target,
-            checkedout,
-            detailed,
             inputs,
             json,
             all,
@@ -476,27 +468,13 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             {
                 return Err("Supply distinct, non-empty input names".into());
             }
-            if all || target.context.is_some() || target.endpoint.is_some() {
-                if checkedout || detailed {
-                    return Err("Remote status accepts --inputs or --json".into());
-                }
-                if target.endpoint.is_some() {
-                    return target.remote_status(selected, json);
-                }
-                return crate::contexts::status(
-                    target.config.as_deref(),
-                    target.context.as_deref(),
-                    selected,
-                    json,
-                );
+            if all {
+                return crate::contexts::status(target.config.as_deref(), selected, json);
             }
-            status::report(&status::Options {
-                checkedout,
-                detailed,
-                json,
-                inputs,
-            })
-            .map(|()| true)
+            if target.context.is_some() {
+                return target.resolve()?.remote_status(selected, json);
+            }
+            status::report(&status::Options { json, inputs }).map(|()| true)
         }
         Cmd::Doctor { machines } => match machines.config {
             Some(file) => fleet::each(&file, &["doctor"], "Checks passed", "Checks failed"),
@@ -621,9 +599,7 @@ impl Cmd {
         match self {
             Cmd::MachineRequest => true,
             Cmd::Status { target, all, .. } => {
-                !all && target.config.is_none()
-                    && target.context.is_none()
-                    && target.endpoint.is_none()
+                !all && target.config.is_none() && target.context.is_none()
             }
             Cmd::Doctor { machines }
             | Cmd::Version {

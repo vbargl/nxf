@@ -11,22 +11,6 @@ use crate::state::{Remembered, Tree};
 use crate::text::plain;
 use crate::{flake, git, hold, nixos, process, state, time};
 
-/// A size in the largest binary unit that keeps it above one.
-fn human(bytes: u64) -> String {
-    let units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
-    let mut size = bytes as f64;
-    let mut unit = 0;
-    while size >= 1024.0 && unit + 1 < units.len() {
-        size /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} bytes")
-    } else {
-        format!("{size:.2} {}", units[unit])
-    }
-}
-
 /// A task result as a row: its state, its name with what happened, and
 /// supporting lines. Results that changed nothing are left out.
 pub struct ResultRow {
@@ -231,7 +215,6 @@ pub struct Comparison {
     pub changes: Vec<String>,
     pub running: PathBuf,
     remembered: Vec<Remembered>,
-    pub running_trees: Vec<Tree>,
     pub tree: Option<Tree>,
     pub built: Option<PathBuf>,
     pub matches: bool,
@@ -289,7 +272,6 @@ pub fn compare() -> Result<Comparison, String> {
         dir,
         lock,
         running,
-        running_trees,
         tree,
         built,
         matches,
@@ -297,33 +279,8 @@ pub fn compare() -> Result<Comparison, String> {
 }
 
 pub struct Options {
-    pub checkedout: bool,
-    pub detailed: bool,
     pub json: bool,
     pub inputs: Option<Vec<String>>,
-}
-
-/// The inputs of a lock as facts. Names share the label column, widened for
-/// long names; a difference from the other lock draws attention, the source
-/// is supporting text.
-fn input_table(lock: &Value, inputs: &[String], other: Option<&Value>) {
-    let rows = flake::input_rows(lock, inputs, other);
-    let names = output::widened(rows.iter().map(|row| row.name.as_str()));
-    let revs = rows
-        .iter()
-        .map(|row| row.rev.chars().count())
-        .max()
-        .unwrap_or(0);
-    for row in rows {
-        let mut text = format!("{:<revs$}", row.rev);
-        if let Some(change) = &row.change {
-            text.push_str(&format!("  {}", output::styled(change, Style::Yellow)));
-        }
-        if !row.url.is_empty() {
-            text.push_str(&format!("  {}", output::dim(&row.url)));
-        }
-        output::fact_in(names, &row.name, text.trim_end());
-    }
 }
 
 /// With `json` only the comparison is printed, and no summary is marked as read.
@@ -339,7 +296,7 @@ pub fn report(options: &Options) -> Result<(), String> {
     let dir = &status.dir;
     let running_commit = status.commit();
     let inputs = options.inputs.as_deref().unwrap_or_default();
-    let need_lock = options.inputs.is_some() || options.detailed || options.checkedout;
+    let need_lock = options.inputs.is_some();
     let running_lock: Option<Value> = match running_commit.as_ref().filter(|_| need_lock) {
         Some(commit) => Some(
             serde_json::from_str(&git::show_file(dir, commit, "flake.lock")?)
@@ -394,35 +351,15 @@ pub fn report(options: &Options) -> Result<(), String> {
         return Ok(());
     }
 
-    let compact = !options.detailed && !options.checkedout;
-    if compact || pending.is_some() {
-        let confirmed = pending
-            .as_ref()
-            .and_then(|p| p["previous"]["revision"].as_str())
-            .map(str::to_owned)
-            .or_else(|| git::head(dir).ok());
-        crate::management::Target::default().status(&json!({
-            "running":running_commit, "confirmed":confirmed, "pending":pending,
-            "dirty":status.tree.is_none(), "rebootRequired":nixos::reboot_required(),
-        }));
-    } else {
-        let running = status.running.to_string_lossy();
-        if status.matches {
-            output::verdict("Running system matches the checkout", &running, true);
-        } else if status.tree.is_none() {
-            output::verdict("Checkout has uncommitted changes", &running, false);
-            output::note("Commit them to compare with the running system.");
-        } else if status.running_trees.is_empty() && status.built.is_none() {
-            output::verdict(
-                "Cannot compare the running system with the checkout",
-                &running,
-                false,
-            );
-            output::note("No build record identifies the running system or the checkout.");
-        } else {
-            output::verdict("Running system differs from the checkout", &running, false);
-        }
-    }
+    let confirmed = pending
+        .as_ref()
+        .and_then(|p| p["previous"]["revision"].as_str())
+        .map(str::to_owned)
+        .or_else(|| git::head(dir).ok());
+    crate::management::Target::default().status(&json!({
+        "running":running_commit, "confirmed":confirmed, "pending":pending,
+        "dirty":status.tree.is_none(), "rebootRequired":nixos::reboot_required(),
+    }));
     if nixos::reboot_required() {
         output::attention("Restart needed: the kernel or initrd changed since the machine booted");
     }
@@ -439,86 +376,29 @@ pub fn report(options: &Options) -> Result<(), String> {
         ));
     }
 
-    if compact {
-        if options.inputs.is_some() {
-            let value = running_lock
-                .as_ref()
-                .filter(|_| {
-                    !pending.as_ref().is_some_and(|p| {
-                        p["phase"] == "trial" && p["revision"] != json!(running_commit)
-                    })
+    if options.inputs.is_some() {
+        let value = running_lock
+            .as_ref()
+            .filter(|_| {
+                !pending.as_ref().is_some_and(|p| {
+                    p["phase"] == "trial" && p["revision"] != json!(running_commit)
                 })
-                .map(pins);
-            crate::contexts::matrix(
-                std::iter::once((nixos::hostname().as_str(), value.as_ref())),
-                inputs,
-            );
-        } else if pending.is_none() && running_commit.is_none() {
-            output::note("No running revision recorded. See nxf status --detailed.");
-        }
-    } else if options.detailed {
-        output::section("Running", "");
-        match (&running_commit, &running_lock) {
-            (Some(commit), Some(lock)) => {
-                output::fact("Flake", &git::commit_line(dir, commit));
-                output::fact("Checkout", &dir.to_string_lossy());
-                if options.detailed {
-                    let size = nixos::size(&status.running)?;
-                    output::fact("Closure", &human(size));
-                }
-                input_table(lock, inputs, Some(&status.lock));
-            }
-            _ => {
-                let revision = process::capture(
-                    std::process::Command::new("nixos-version").arg("--configuration-revision"),
-                )
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-                .filter(|revision| !revision.is_empty())
-                .unwrap_or_else(|| "unknown".to_string());
-                output::fact(
-                    "Flake",
-                    "unknown; the system was not built by nxf or the updater",
-                );
-                output::fact("Revision", &revision);
-                if options.detailed {
-                    let size = nixos::size(&status.running)?;
-                    output::fact("Closure", &human(size));
-                }
-            }
-        }
-    }
-    if options.detailed || options.checkedout {
-        output::section("Checkout", "");
-        let dirty = if status.tree.is_none() {
-            ", with uncommitted changes"
-        } else {
-            ""
-        };
-        output::fact(
-            "Flake",
-            &format!("{}{dirty}", git::commit_line(dir, "HEAD")),
+            })
+            .map(pins);
+        crate::contexts::matrix(
+            std::iter::once((nixos::hostname().as_str(), value.as_ref())),
+            inputs,
         );
-        output::fact("Path", &dir.to_string_lossy());
-        input_table(&status.lock, inputs, None);
+    } else if pending.is_none() && running_commit.is_none() {
+        output::note("No running revision recorded.");
     }
-
     if pending.is_none() && !status.matches && status.tree.is_some() {
         output::section("Changes when switched", "");
         match &status.built {
-            Some(built) if options.detailed => {
-                output::stream(&mut nixos::diff(&status.running, built), false, &[])?;
-            }
             Some(built) => {
                 for (label, value) in nixos::changes(&status.running, built)? {
                     output::fact(label, &value);
                 }
-                output::effect(&format!(
-                    "{} {}",
-                    output::dim("Package list:"),
-                    output::styled("nxf status --detailed", Style::Bold)
-                ));
             }
             None => output::effect(&format!(
                 "{} {}",

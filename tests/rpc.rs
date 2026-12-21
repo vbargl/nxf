@@ -186,22 +186,7 @@ key = "../{role}.key"
     let data: Value = serde_json::from_slice(&partial.stdout).unwrap();
     assert!(data["offline"]["error"].is_string());
     assert_eq!(data["admin"]["confirmed"], fx.head());
-    let status = fx
-        .command(&[
-            "status",
-            "--json",
-            "--endpoint",
-            &endpoint,
-            "--ca",
-            "ca.pem",
-            "--cert",
-            "reader.pem",
-            "--key",
-            "reader.key",
-        ])
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let status = query(&["status", "--json", "--context", "reader"]);
     assert!(
         status.status.success(),
         "{}",
@@ -210,29 +195,15 @@ key = "../{role}.key"
     let report: Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(report["confirmed"], fx.head());
     assert_eq!(report["rebootRequired"], false);
-    let plain = fx
-        .command(&[
-            "status",
-            "--endpoint",
-            &endpoint,
-            "--ca",
-            "ca.pem",
-            "--cert",
-            "reader.pem",
-            "--key",
-            "reader.key",
-        ])
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let plain = query(&["status", "--context", "reader"]);
     assert!(plain.status.success());
     let text = String::from_utf8(plain.stdout).unwrap();
     assert!(text.starts_with("NODE"));
-    assert!(text.contains(endpoint.trim_start_matches("https://")));
+    assert!(text.contains("reader"));
     assert!(text.contains(&fx.head()[..7]));
     assert!(text.lines().nth(1).unwrap().ends_with("no"));
     assert!(report.get("files").is_none());
-    // Both actions must target the remote machine, including credentials with spaces.
+    // Both actions must target the remote machine, including a config path with spaces.
     let journal = fx.updater.join("transaction.json");
     std::fs::create_dir_all(&fx.updater).unwrap();
     std::fs::write(
@@ -244,27 +215,26 @@ key = "../{role}.key"
         .to_string(),
     )
     .unwrap();
-    std::fs::copy(dir.join("ca.pem"), dir.join("two roots.pem")).unwrap();
-    let trial = fx
-        .command(&[
-            "status",
-            "--endpoint",
-            &endpoint,
-            "--ca",
-            "two roots.pem",
-            "--cert",
-            "admin.pem",
-            "--key",
-            "admin.key",
-        ])
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let custom = config.join("two roots.toml");
+    std::fs::copy(&file, &custom).unwrap();
+    let trial = query(&[
+        "status",
+        "--context",
+        "admin",
+        "--config",
+        custom.to_str().unwrap(),
+    ]);
     std::fs::remove_file(journal).unwrap();
     assert!(trial.status.success());
     let text = String::from_utf8(trial.stdout).unwrap();
     for action in ["upgrade", "rollback"] {
-        assert!(text.contains(&format!("nxf {action} --endpoint {endpoint} --ca 'two roots.pem' --cert admin.pem --key admin.key")), "{text}");
+        assert!(
+            text.contains(&format!(
+                "nxf {action} --context admin --config '{}'",
+                custom.display()
+            )),
+            "{text}"
+        );
     }
     for name in ["ambiguous", "unknown", "stranger"] {
         assert!(call(name, json!({"op":"status"})).is_err(), "{name}");
