@@ -96,7 +96,7 @@ upgrade while a trial is pending confirms it.
 Keep `secrets/` outside Git. Use `inputs.nxf.lib.secretPath "key"` to get
 the runtime string `/etc/nixos/secrets/key` for the default checkout.
 For example, set a service's `serviceConfig.LoadCredential` to
-`[ "key:${inputs.nxf.lib.secretPath "key"}" ]`. Never evaluate secret
+`[ (inputs.nxf.lib.secretCredential "key" "key") ]`. Never evaluate secret
 contents with Nix. Restart services that cache credentials when rotating
 them. Rollback keeps current secret values.
 
@@ -154,10 +154,10 @@ Boundaries:
 
 | IDs | Tests |
 | --- | --- |
-| M1 | `tests/rpc.rs::roles` |
-| M2, M3, M6, M9 | `nix/management-check.nix` with real TLS, Git, Nix and systemd and mock nh |
-| M10 | `tests/transaction.rs::rollback_requires_matching_build` |
-| M4 | `tests/edit.rs::conflicts`, `tests/transaction.rs::queued_conflict` and `edit_conflict_and_secret_rollback` |
-| M5 | `tests/transaction.rs::recover_confirmation_and_rollback` |
-| M7 | `tests/transaction.rs::failed_edit_activation` |
+| M1 | `tests/transport/rpc.rs::roles` |
+| M2, M3, M6, M9 | `nix/checks/management.nix` with real TLS, Git, Nix and systemd and mock nh |
+| M10 | `tests/machine/transaction.rs::rollback_requires_matching_build` |
+| M4 | `tests/machine/edit.rs::conflicts`, `tests/machine/transaction.rs::queued_conflict` and `edit_conflict_and_secret_rollback` |
+| M5 | `tests/machine/transaction.rs::recover_confirmation_and_rollback` |
+| M7 | `tests/machine/transaction.rs::failed_edit_activation` |
 | M8 | Flake check `provision` |

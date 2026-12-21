@@ -74,49 +74,49 @@ Boundaries:
 
 ## Existing verification
 
-[Fleet fixtures](../../tests/fleet.rs) run through a mock ssh, with the real
+[Fleet fixtures](../../tests/provision/fleet.rs) run through a mock ssh, with the real
 nxf on both sides and the mock nh. In the fixtures the machines share one
 checkout, so only the first one finds the new revision.
 
-- U1: `tests/fleet.rs::upgrade`. It asserts the order in which the machines
+- U1: `tests/provision/fleet.rs::upgrade`. It asserts the order in which the machines
   are asked, not that no two run at once, and the rows of the first two
   machines, not of the third.
-- U2: `tests/fleet.rs::upgrade_stops`.
-- U3: `tests/fleet.rs::upgrade_unreachable`. It does not assert the outcome.
-- U4: `tests/fleet.rs::upgrade_batch`.
-- U5: `tests/fleet.rs::upgrade_batch`.
-- U6: `tests/fleet.rs::upgrade_refused` asserts the text of each refusal,
+- U2: `tests/provision/fleet.rs::upgrade_stops`.
+- U3: `tests/provision/fleet.rs::upgrade_unreachable`. It does not assert the outcome.
+- U4: `tests/provision/fleet.rs::upgrade_batch`.
+- U5: `tests/provision/fleet.rs::upgrade_batch`.
+- U6: `tests/provision/fleet.rs::upgrade_refused` asserts the text of each refusal,
   that the exit status is not 0 and that ssh was not called, not which exit
-  status. `tests/cli.rs::refusals_have_the_shape_of_failures` asserts the
+  status. `tests/client/cli.rs::refusals_have_the_shape_of_failures` asserts the
   exit status 2 of what clap refuses, for `nxf rollout` without `--config`.
-- U7: `tests/fleet.rs::upgrade_unknown_input`. It asserts the row
+- U7: `tests/provision/fleet.rs::upgrade_unknown_input`. It asserts the row
   `not started` of the second machine, not of the third.
-- U8: no automated test covers it. `tests/fleet.rs::upgrade` covers the row
+- U8: no automated test covers it. `tests/provision/fleet.rs::upgrade` covers the row
   `no input changed, switched`.
-- U9: `tests/fleet.rs::upgrade_timeout`, with a limit of 1 second and the
+- U9: `tests/provision/fleet.rs::upgrade_timeout`, with a limit of 1 second and the
   row `timed out after 1 second`. It asserts the row `not started` of the
   second machine, not of the third, and not the outcome.
-- U10: `tests/fleet.rs::unreadable_answers`, with the exit status 0 and the
+- U10: `tests/provision/fleet.rs::unreadable_answers`, with the exit status 0 and the
   text `Welcome to node-1`. It asserts the exit status 1, the row
   `unreadable answer` and the row `not started` of the second machine. It does
   not assert that only the first machine was asked, the row `not started` of
   the third machine, the outcome, or the row for an exit status other than 0
   (`nxf exited with status <code>` included).
-  `tests/fleet.rs::refusal_is_read_from_json` covers the row that is the
+  `tests/provision/fleet.rs::refusal_is_read_from_json` covers the row that is the
   `error` of the object on standard output, with another last line on standard
   error.
-- U11: `tests/fleet.rs::upgrade_failure_status`, with the exit status 4 and
+- U11: `tests/provision/fleet.rs::upgrade_failure_status`, with the exit status 4 and
   the line `the session was closed` on standard error. It asserts the exit
   status 1, the row, the row `not started` of the second machine and that
   only the first machine was asked. It does not assert the row `not started`
   of the third machine, or the outcome.
-- U12: `tests/fleet.rs::upgrade_json`. It asserts the counts, the order, the
+- U12: `tests/provision/fleet.rs::upgrade_json`. It asserts the counts, the order, the
   state of each machine, the `error` of the failed one, a row and the outcome
   on standard error, and that standard output parses as one JSON object.
-- U13: `tests/fleet.rs::older_nxf`, with the exit status 0 and 1. It asserts
+- U13: `tests/provision/fleet.rs::older_nxf`, with the exit status 0 and 1. It asserts
   the row and the row `not started` of the second machine.
-- `tests/fleet.rs::waves` covers the order of the waves, and
-  `tests/hosts.rs::toml` that machines come in the order of their names. No
+- `tests/provision/fleet.rs::waves` covers the order of the waves, and
+  `tests/provision/hosts.rs::toml` that machines come in the order of their names. No
   test has two names whose byte order differs from their numeric order.
 
 U1 to U5 and U7 were also run by hand against three Incus NixOS VMs, each

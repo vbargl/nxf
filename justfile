@@ -17,6 +17,6 @@ format:
     nix develop --command cargo fmt
     nix fmt
 
-# Renew nix/nxf.nix from the options of the module.
+# Renew nix/templates/nxf.nix from the options of the module.
 generate:
-    cp --no-preserve=mode "$(nix build .#initModule --no-link --print-out-paths)" nix/nxf.nix
+    cp --no-preserve=mode "$(nix build .#initModule --no-link --print-out-paths)" nix/templates/nxf.nix

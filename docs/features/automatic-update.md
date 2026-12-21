@@ -126,42 +126,42 @@ otherwise. "The results" are those in `update.json`.
 
 Every test below uses the mock nh and stand-ins for the running system, the
 health checks and the hooks. No test activates a system or starts the timer
-or the service; `nix/module-check.nix`, the flake check `module`, evaluates
+or the service; `nix/checks/module.nix`, the flake check `module`, evaluates
 the units, checks that a health check script holds `set -e`, and checks the
 refusals of the module.
 
 | ID | Covered by | Not covered |
 | --- | --- | --- |
-| A1 | `tests/auto_update.rs::updates_and_switches` | |
-| A2 | `tests/auto_update.rs::unchanged_and_running` | |
-| A3 | `tests/auto_update.rs::switches_to_committed_checkout` | |
-| A4 | `tests/hold.rs::until_released` for nh, the lockfile, the outcome `skipped` and `held: <text>`; `tests/cli.rs::auto_update_state` for the one result `update` `skipped` | `(until released)` in `details` |
-| A5 | `tests/hold.rs::expiry` | |
-| A6 | `tests/auto_update.rs::uncommitted_changes` | |
-| A7 | `tests/auto_update.rs::uncommitted_changes` | That the change left behind is restored and not committed: the test asserts a checkout without uncommitted changes and `update` `done` |
-| A8 | `tests/hooks.rs::refusing_check`; `tests/hooks.rs::hanging_check` for a hook that does not end | For a hook that does not end: the lockfile, the task and the outcome of the result, and that it is the one result. The test asserts `timed out` in `details`, that nh is not called and the exit status |
-| A9 | `tests/auto_update.rs::off_is_left_alone`; `tests/auto_update.rs::all_off` for every input | The `inputs` of the results: the test asserts that the results are `update` `done` and `switch` `done` |
-| A10 | `tests/auto_update.rs::flagged_failure_goes_on` for an input that cannot be fetched; `tests/hooks.rs::flagged_runs_none` for the failure hook, with an input that does not build | |
-| A11 | `tests/auto_update.rs::reported_failure_goes_on` for an input that cannot be fetched; `tests/auto_update.rs::failed_build_is_restored` for one that does not build; `tests/hooks.rs::failure_sees_results` for the failure hook | |
-| A12 | `tests/health.rs::failed_switch`; `tests/hooks.rs::failed_task_runs_failure` for the failure hook | |
-| A13 | `tests/health.rs::healthy`; `tests/health.rs::passes_later` for a later round | For a later round: the bad mark |
-| A14 | `tests/health.rs::no_checks` | |
-| A15 | `tests/health.rs::unhealthy_returns_and_marks`; `tests/health.rs::hanging_check` for `timed out`; `tests/health.rs::own_words_are_not_the_deadline` for a check that prints `timed out` itself; `tests/health.rs::times_of_the_new_configuration` for the times | `The checkout` before `failed its health check`: the test asserts `failed its health check`. For `timed out`: the content of the mark and `Returned to <system>.` in the result. The two tests assert `<check>: timed out` in the result and the exit status |
-| A16 | `tests/health.rs::unhealthy_returns_and_marks` | `this revision failed its health check (<reason>)` in `details`: the test asserts only `waiting for a newer one` |
-| A17 | `tests/health.rs::unhealthy_returns_and_marks` | |
+| A1 | `tests/updates/auto_update.rs::updates_and_switches` | |
+| A2 | `tests/updates/auto_update.rs::unchanged_and_running` | |
+| A3 | `tests/updates/auto_update.rs::switches_to_committed_checkout` | |
+| A4 | `tests/updates/hold.rs::until_released` for nh, the lockfile, the outcome `skipped` and `held: <text>`; `tests/client/cli.rs::auto_update_state` for the one result `update` `skipped` | `(until released)` in `details` |
+| A5 | `tests/updates/hold.rs::expiry` | |
+| A6 | `tests/updates/auto_update.rs::uncommitted_changes` | |
+| A7 | `tests/updates/auto_update.rs::uncommitted_changes` | That the change left behind is restored and not committed: the test asserts a checkout without uncommitted changes and `update` `done` |
+| A8 | `tests/updates/hooks.rs::refusing_check`; `tests/updates/hooks.rs::hanging_check` for a hook that does not end | For a hook that does not end: the lockfile, the task and the outcome of the result, and that it is the one result. The test asserts `timed out` in `details`, that nh is not called and the exit status |
+| A9 | `tests/updates/auto_update.rs::off_is_left_alone`; `tests/updates/auto_update.rs::all_off` for every input | The `inputs` of the results: the test asserts that the results are `update` `done` and `switch` `done` |
+| A10 | `tests/updates/auto_update.rs::flagged_failure_goes_on` for an input that cannot be fetched; `tests/updates/hooks.rs::flagged_runs_none` for the failure hook, with an input that does not build | |
+| A11 | `tests/updates/auto_update.rs::reported_failure_goes_on` for an input that cannot be fetched; `tests/updates/auto_update.rs::failed_build_is_restored` for one that does not build; `tests/updates/hooks.rs::failure_sees_results` for the failure hook | |
+| A12 | `tests/updates/health.rs::failed_switch`; `tests/updates/hooks.rs::failed_task_runs_failure` for the failure hook | |
+| A13 | `tests/updates/health.rs::healthy`; `tests/updates/health.rs::passes_later` for a later round | For a later round: the bad mark |
+| A14 | `tests/updates/health.rs::no_checks` | |
+| A15 | `tests/updates/health.rs::unhealthy_returns_and_marks`; `tests/updates/health.rs::hanging_check` for `timed out`; `tests/updates/health.rs::own_words_are_not_the_deadline` for a check that prints `timed out` itself; `tests/updates/health.rs::times_of_the_new_configuration` for the times | `The checkout` before `failed its health check`: the test asserts `failed its health check`. For `timed out`: the content of the mark and `Returned to <system>.` in the result. The two tests assert `<check>: timed out` in the result and the exit status |
+| A16 | `tests/updates/health.rs::unhealthy_returns_and_marks` | `this revision failed its health check (<reason>)` in `details`: the test asserts only `waiting for a newer one` |
+| A17 | `tests/updates/health.rs::unhealthy_returns_and_marks` | |
 | A18 | | No automated test covers it |
-| A19 | `tests/hooks.rs::failure_of_its_own`, after a reported input | A failure hook that fails after a failed task |
-| A20 | `tests/status.rs::unread_update`; `tests/status.rs::update_read_per_user`; `tests/status.rs::latest_update`; `tests/status.rs::update_details` | |
-| A21 | `tests/status.rs::json`; `tests/status.rs::json_monitoring` for `lastUpdate` | |
-| A22 | `tests/status.rs::update_unit_result` | |
-| A23 | `tests/hold.rs::manual_tasks_run` for the hold; `tests/health.rs::manual_switch` for the health check; `tests/hooks.rs::manual_update` for `nxf update` beside a check hook that fails | The hold and the failing check in one run. That no check runs is asserted by its effect: nh is called to build and to switch once, and the exit status is 0 |
-| A24 | `tests/health.rs::unmarked_still_returns` | The path of the mark after `cannot write` |
-| A25 | `tests/auto_update.rs::undecided_run_is_saved`; `tests/auto_update.rs::unknown_strategy` asserts that nh is not called | |
+| A19 | `tests/updates/hooks.rs::failure_of_its_own`, after a reported input | A failure hook that fails after a failed task |
+| A20 | `tests/client/status.rs::unread_update`; `tests/client/status.rs::update_read_per_user`; `tests/client/status.rs::latest_update`; `tests/client/status.rs::update_details` | |
+| A21 | `tests/client/status.rs::json`; `tests/client/status.rs::json_monitoring` for `lastUpdate` | |
+| A22 | `tests/client/status.rs::update_unit_result` | |
+| A23 | `tests/updates/hold.rs::manual_tasks_run` for the hold; `tests/updates/health.rs::manual_switch` for the health check; `tests/updates/hooks.rs::manual_update` for `nxf update` beside a check hook that fails | The hold and the failing check in one run. That no check runs is asserted by its effect: nh is called to build and to switch once, and the exit status is 0 |
+| A24 | `tests/updates/health.rs::unmarked_still_returns` | The path of the mark after `cannot write` |
+| A25 | `tests/updates/auto_update.rs::undecided_run_is_saved`; `tests/updates/auto_update.rs::unknown_strategy` asserts that nh is not called | |
 | A26 | | No automated test covers it: the configuration of the fixtures does not import the module |
-| A27 | `tests/auto_update.rs::undecided_run_keeps_what_ran` | `<checkout>` before `has no flake.nix`, in the outcome and in `details`, and that the outcome starts with it: the test asserts `has no flake.nix` in stderr and in `details` |
-| A28 | `tests/auto_update.rs::unsaved_run_keeps_its_cause`, also for a save that fails after the failure hook failed | |
-| A29 | `tests/auto_update.rs::failing_hook_is_said` | |
-| A30 | `tests/auto_update.rs::unchanged_and_running` for a run that finds the checkout running | A health check that fails: the fixture of the test has no health checks. The missing bad mark |
-| A31 | `tests/status.rs::older_update_file` | |
+| A27 | `tests/updates/auto_update.rs::undecided_run_keeps_what_ran` | `<checkout>` before `has no flake.nix`, in the outcome and in `details`, and that the outcome starts with it: the test asserts `has no flake.nix` in stderr and in `details` |
+| A28 | `tests/updates/auto_update.rs::unsaved_run_keeps_its_cause`, also for a save that fails after the failure hook failed | |
+| A29 | `tests/updates/auto_update.rs::failing_hook_is_said` | |
+| A30 | `tests/updates/auto_update.rs::unchanged_and_running` for a run that finds the checkout running | A health check that fails: the fixture of the test has no health checks. The missing bad mark |
+| A31 | `tests/client/status.rs::older_update_file` | |
 
 See the [operating documentation](../../README.md#automatic-updates).

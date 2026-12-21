@@ -141,124 +141,124 @@ Boundaries:
 
 ## Existing verification
 
-[Rollout fixtures](../../tests/rollout.rs) run through a mock ssh and a mock
+[Rollout fixtures](../../tests/provision/rollout.rs) run through a mock ssh and a mock
 `nix`; [Tests](../../CONTRIBUTING.md#tests) says what they play. Fixtures
 that play no installation use a mock ssh that answers every command with
 the answer of the probe. No fixture runs disko, `nixos-install` or a
 restart, and none runs kexec: the script that starts the installer is kept,
 not run.
 
-- I1: `tests/rollout.rs::repeatable`. It asserts the row of the first of two
+- I1: `tests/provision/rollout.rs::repeatable`. It asserts the row of the first of two
   machines.
-- I2: `tests/rollout.rs::asks_before_erasing`. It asserts that ssh ran once
+- I2: `tests/provision/rollout.rs::asks_before_erasing`. It asserts that ssh ran once
   for each machine, not what it ran.
-- I3: `tests/rollout.rs::unreachable`, with one managed and one unreachable
+- I3: `tests/provision/rollout.rs::unreachable`, with one managed and one unreachable
   machine. No run by hand covers it.
-- I4: `tests/rollout.rs::half_packed_files_fail_the_machine` covers the outcome
+- I4: `tests/provision/rollout.rs::half_packed_files_fail_the_machine` covers the outcome
   `1 machine installed` and the exit status of a played installation.
-  `tests/rollout.rs::not_rolled_out` covers the row
-  `Already in a NixOS installer`, `tests/rollout.rs::unwritten_known_hosts`
+  `tests/provision/rollout.rs::not_rolled_out` covers the row
+  `Already in a NixOS installer`, `tests/provision/rollout.rs::unwritten_known_hosts`
   the revision and the `known_hosts` line of an installed machine, and
-  `tests/rollout.rs::names_reach_the_machine_whole` that `nxf init` gets
+  `tests/provision/rollout.rs::names_reach_the_machine_whole` that `nxf init` gets
   the template with its name as one word. No test covers the rows of the
   other phases or what `/etc/nixos` holds.
-- I5: `tests/rollout.rs::names_reach_the_machine_whole` covers that the
+- I5: `tests/provision/rollout.rs::names_reach_the_machine_whole` covers that the
   script that starts the installer names the image with `{arch}` replaced,
   and the exit status of a played installation over another system. No
   test covers the row `Started from memory` or runs kexec.
-- I6: `tests/rollout.rs::half_packed_files_fail_the_machine` covers that the
+- I6: `tests/provision/rollout.rs::half_packed_files_fail_the_machine` covers that the
   files of a machine are sent to it and that `nxf init` gets `--files`.
-  `tests/rollout.rs::files_must_be_a_directory` covers that `nxf init` gets
+  `tests/provision/rollout.rs::files_must_be_a_directory` covers that `nxf init` gets
   no `--files` for a machine without files. No test covers what
   `/etc/nixos` holds.
-- I7: `tests/rollout.rs::known_hosts` covers the form of the line, also with
-  a port. `tests/rollout.rs::old_key_is_replaced_or_said` covers the
+- I7: `tests/provision/rollout.rs::known_hosts` covers the form of the line, also with
+  a port. `tests/provision/rollout.rs::old_key_is_replaced_or_said` covers the
   replacement in the file and the kept line of another machine.
-- I8: `tests/rollout.rs::half_packed_files_fail_the_machine`,
-  `tests/rollout.rs::unreceived_files_fail_the_machine` and
-  `tests/rollout.rs::copy_trusts_as_the_link` cover the `✗` row of a step
+- I8: `tests/provision/rollout.rs::half_packed_files_fail_the_machine`,
+  `tests/provision/rollout.rs::unreceived_files_fail_the_machine` and
+  `tests/provision/rollout.rs::copy_trusts_as_the_link` cover the `✗` row of a step
   that fails, the lines beneath it and the exit status, with one machine.
   No test covers a second machine that is installed after the first
   failed, or the outcome `1 of 2 machines not rolled out`.
-- I9: `tests/rollout.rs::template_source_is_stored` covers only that the
+- I9: `tests/provision/rollout.rs::template_source_is_stored` covers only that the
   source in the Nix store holds the changed content. No test and no run by
   hand covers that a machine gets it.
 - I10: no automated test covers it.
-- I11: `tests/rollout.rs::not_rolled_out` covers that the unreachable
+- I11: `tests/provision/rollout.rs::not_rolled_out` covers that the unreachable
   machine is counted and not named under `Not installed`, beside a machine
   whose installation fails. No test covers it beside a machine that is
   installed, where the outcome has no `Not installed` line.
 - I12: no automated test and no run by hand covers it.
-- I13: `tests/rollout.rs::managed_from_memory` covers what the probe answers
-  on such a machine, not the row. `tests/rollout.rs::repeatable` covers the
+- I13: `tests/provision/rollout.rs::managed_from_memory` covers what the probe answers
+  on such a machine, not the row. `tests/provision/rollout.rs::repeatable` covers the
   row of a managed machine. No run by hand covers it.
-- I14: `tests/rollout.rs::installs_only_as_root`, with two refused machines,
+- I14: `tests/provision/rollout.rs::installs_only_as_root`, with two refused machines,
   one managed and one that is installed;
-  `tests/rollout.rs::probe_tells_the_user` for the user id in the probe's
+  `tests/provision/rollout.rs::probe_tells_the_user` for the user id in the probe's
   answer. No run by hand covers it.
-- I15: `tests/rollout.rs::unwritten_known_hosts`. It asserts the row once, not
+- I15: `tests/provision/rollout.rs::unwritten_known_hosts`. It asserts the row once, not
   for each machine, and not the cause after `cannot write <file>:`. No run by
   hand covers it.
-- I16: `tests/rollout.rs::half_packed_files_fail_the_machine` for a `tar` that
+- I16: `tests/provision/rollout.rs::half_packed_files_fail_the_machine` for a `tar` that
   fails while it packs, with what `tar` printed;
-  `tests/rollout.rs::unreceived_files_fail_the_machine` for a machine that
+  `tests/provision/rollout.rs::unreceived_files_fail_the_machine` for a machine that
   cannot unpack, with what ssh printed. No run by hand covers it.
-- I17: `tests/rollout.rs::bad_template_before_the_question`. No run by hand
+- I17: `tests/provision/rollout.rs::bad_template_before_the_question`. No run by hand
   covers it.
-- I18: `tests/rollout.rs::old_key_is_replaced_or_said`. It does not cover a
+- I18: `tests/provision/rollout.rs::old_key_is_replaced_or_said`. It does not cover a
   port other than 22. No run by hand covers it.
-- I19: `tests/rollout.rs::files_must_be_a_directory`. No run by hand covers
+- I19: `tests/provision/rollout.rs::files_must_be_a_directory`. No run by hand covers
   it.
-- I20: `tests/rollout.rs::unusable_scratch_is_refused`, with a path that
+- I20: `tests/provision/rollout.rs::unusable_scratch_is_refused`, with a path that
   holds a space, a single quote, a double quote or a backslash. It does not
   cover another whitespace or the line beneath the outcome. No run by hand
   covers it.
 - I21: no automated test and no run by hand covers it.
-- I22: `tests/rollout.rs::scratch_is_its_own`, with a stand-in `nix` that tells
+- I22: `tests/provision/rollout.rs::scratch_is_its_own`, with a stand-in `nix` that tells
   the directory of the file it is given and its mode. The test makes the
   directory as the same user, not as another user, and asserts that the
   empty `TMPDIR` of the test holds only that directory afterwards, and that
   it is empty and keeps its mode. No run by hand covers it.
-- I23: `tests/rollout.rs::copy_reads_keys_as_ssh`, with a directory in the
+- I23: `tests/provision/rollout.rs::copy_reads_keys_as_ssh`, with a directory in the
   place of the file. It asserts the exit status, `cannot read <file>: ` and
   that ssh was not called, not the cause and not the lines beneath the
   outcome. It also covers that a file that is not UTF-8 reaches `nix copy`
-  whole. `tests/rollout.rs::copy_needs_the_keys_of_the_run` covers the check
+  whole. `tests/provision/rollout.rs::copy_needs_the_keys_of_the_run` covers the check
   in the copy: a file of keys that the run wrote itself and cannot read
   fails the machine with a row that starts with `cannot read `
   and names the file `0.seen`, `nxf init` does not run on it, and the exit
   status is 1. No run by hand covers either.
-- I24: `tests/rollout.rs::scratch_names_run_out`, with the 100 directories
+- I24: `tests/provision/rollout.rs::scratch_names_run_out`, with the 100 directories
   made by a `sh` as the same user, not as another user. No run by hand covers
   it.
-- I25: `tests/rollout.rs::missing_temporary_directory`. It asserts the outcome
+- I25: `tests/provision/rollout.rs::missing_temporary_directory`. It asserts the outcome
   in two parts, `cannot create <TMPDIR>/nxf-rollout.` and
   `: No such file or directory (os error 2)` with the line beneath it, not the
   `<pid>.0` between them. No run by hand covers it.
-- I26: `tests/rollout.rs::json`, with a played installation. It asserts the
+- I26: `tests/provision/rollout.rs::json`, with a played installation. It asserts the
   whole object and the outcome on standard error.
-  `tests/rollout.rs::json_is_live` holds the remote back and asserts its line
+  `tests/provision/rollout.rs::json_is_live` holds the remote back and asserts its line
   on standard error before it is released.
-  `tests/rollout.rs::reads_the_installation` covers the remote
+  `tests/provision/rollout.rs::reads_the_installation` covers the remote
   command and that the key written to `--known-hosts` is the one the object
   holds.
-- I27: `tests/rollout.rs::json_does_not_ask`. It asserts the states, the
+- I27: `tests/provision/rollout.rs::json_does_not_ask`. It asserts the states, the
   errors, the outcome on standard error and that only the probe ran.
-- I28: `tests/rollout.rs::json_refusal`. It asserts the exit status, `error`
+- I28: `tests/provision/rollout.rs::json_refusal`. It asserts the exit status, `error`
   and that no machine was asked. It does not assert `details`.
-- I29: `tests/rollout.rs::refused_installation`.
-- I30: `tests/rollout.rs::text_before_the_installation`. It asserts the outcome
+- I29: `tests/provision/rollout.rs::refused_installation`.
+- I30: `tests/provision/rollout.rs::text_before_the_installation`. It asserts the outcome
   and the exit status.
-- `tests/rollout.rs::probe` covers how the probe's answer is read, and
-  `tests/rollout.rs::copy_trusts_as_the_link` that `nix copy` gets one file
+- `tests/provision/rollout.rs::probe` covers how the probe's answer is read, and
+  `tests/provision/rollout.rs::copy_trusts_as_the_link` that `nix copy` gets one file
   with the keys of the link and the mode 600, in options that hold no quote.
-  `tests/rollout.rs::host_name_with_a_space` covers that no option names a
+  `tests/provision/rollout.rs::host_name_with_a_space` covers that no option names a
   file by the name of a machine.
-- `tests/rollout.rs::long_names_widen_the_outcome` covers that the outcome
+- `tests/provision/rollout.rs::long_names_widen_the_outcome` covers that the outcome
   lists the revision of every installed machine apart from its name, however
   long the name is, with `node-1` beside `node-number-two`: the names share
   one column, and the `known_hosts` line follows the revision.
-  `tests/rollout.rs::unwritten_key_names_its_file` covers that a machine whose
+  `tests/provision/rollout.rs::unwritten_key_names_its_file` covers that a machine whose
   file with the key the installation made cannot be written has a `✗` row
   that starts with `cannot write <TMPDIR>/nxf-rollout.` and holds `/0.known: `,
   that it is named under `Not installed`, and that the exit status is 1. It

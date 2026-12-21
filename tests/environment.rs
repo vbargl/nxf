@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use common::{assert_contains, fake_systems, temp_dir};
-use nxf::env;
-use nxf::flake::{self, Location};
-use nxf::nixos;
-use nxf::output::{styled, Style, RESET};
-use nxf::state::{self, Remembered, Tree};
+use nxf::platform::env;
+use nxf::platform::flake::{self, Location};
+use nxf::platform::nixos;
+use nxf::platform::state::{self, Remembered, Tree};
+use nxf::terminal::output::{styled, Style, RESET};
 
 static ENVIRONMENT: Mutex<()> = Mutex::new(());
 

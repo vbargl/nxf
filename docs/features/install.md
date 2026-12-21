@@ -94,7 +94,7 @@ Boundaries:
 
 ## Existing verification
 
-[Install fixtures](../../tests/install.rs) run with stand-ins: a directory
+[Install fixtures](../../tests/provision/install.rs) run with stand-ins: a directory
 for `/mnt` (`NXF_INSTALL_ROOT`), a script for the disk layout (`NXF_DISKO`),
 a mock `nixos-install`, and `NXF_INSTALLER` for the answer whether the system
 runs from memory. `NXF_UPDATER_STATE` stands in for `/var/lib/nxf` and
@@ -103,24 +103,24 @@ real `nixos-install` or reads the `/proc/mounts` of the machine.
 
 | ID | Covered by | Not covered |
 | --- | --- | --- |
-| N1 | `tests/install.rs::partitions_and_records` | The disko script of a real configuration, the real `nixos-install`, and the reading of `/proc/mounts` |
-| N2 | `tests/install.rs::mounted` | A mounted file system: the stand-in for `/mnt` is a directory |
-| N3 | `tests/install.rs::refuses` | Which exit status: the test asserts that it is not 0. The reading of `/proc/mounts`: `NXF_INSTALLER` gives the answer |
-| N4 | `tests/install.rs::refuses` | `<dir>` in the outcome: the test asserts only `has no flake.nix`. Which exit status: the test asserts that it is not 0 |
-| N5 | `tests/install.rs::refuses` | The rest of the outcome: the test asserts only `has uncommitted changes`. Which exit status: the test asserts that it is not 0 |
-| N6 | `tests/install.rs::refuses` | The rest of the outcome: the test asserts only `already holds something`. Which exit status: the test asserts that it is not 0 |
-| N7 | `tests/install.rs::failure_records_nothing` | Which exit status: the test asserts that it is not 0 |
-| N8 | `tests/install.rs::refuses_unmounted_and_unlocked` | Which exit status: the test asserts that it is not 0 |
+| N1 | `tests/provision/install.rs::partitions_and_records` | The disko script of a real configuration, the real `nixos-install`, and the reading of `/proc/mounts` |
+| N2 | `tests/provision/install.rs::mounted` | A mounted file system: the stand-in for `/mnt` is a directory |
+| N3 | `tests/provision/install.rs::refuses` | Which exit status: the test asserts that it is not 0. The reading of `/proc/mounts`: `NXF_INSTALLER` gives the answer |
+| N4 | `tests/provision/install.rs::refuses` | `<dir>` in the outcome: the test asserts only `has no flake.nix`. Which exit status: the test asserts that it is not 0 |
+| N5 | `tests/provision/install.rs::refuses` | The rest of the outcome: the test asserts only `has uncommitted changes`. Which exit status: the test asserts that it is not 0 |
+| N6 | `tests/provision/install.rs::refuses` | The rest of the outcome: the test asserts only `already holds something`. Which exit status: the test asserts that it is not 0 |
+| N7 | `tests/provision/install.rs::failure_records_nothing` | Which exit status: the test asserts that it is not 0 |
+| N8 | `tests/provision/install.rs::refuses_unmounted_and_unlocked` | Which exit status: the test asserts that it is not 0 |
 | N9 | | No automated test covers it; with `NXF_INSTALL_ROOT` set, install does not require root |
 | N10 | | No automated test covers it; `NXF_DISKO` replaces the build of the layout |
-| N11 | `tests/install.rs::refuses_unmounted_and_unlocked`, with `NXF_INSTALL_ROOT` in the place of `/mnt` | Which exit status: the test asserts that it is not 0 |
-| N12 | `tests/install.rs::reboot`, with a `systemctl` that notes its call; `tests/install.rs::reboots_through_the_stand_in` for the restart through `NXF_SYSTEMCTL` and not through the `systemctl` of `PATH` | A real restart |
-| N13 | `tests/install.rs::refuses_a_managed_system` | Which exit status: the test asserts that it is not 0. The line beneath the outcome. The same with `--mounted` |
-| N14 | `tests/install.rs::mounted`: its stand-in for `/mnt` is a directory with nothing mounted on it | What `/mnt/etc/nixos` holds, the arguments of `nixos-install` and the outcome: the test asserts the exit status 0, one call of `nixos-install` and the `Host key` line. That the system lands in memory |
-| N15 | `tests/install.rs::json`; `tests/install.rs::json_is_live` holds `nixos-install` back and asserts its line on standard error before it is released | The `system` of an installation whose profile is not found, which is null |
-| N16 | `tests/install.rs::json_refusal`, for N3 and N7 | The other refusals |
+| N11 | `tests/provision/install.rs::refuses_unmounted_and_unlocked`, with `NXF_INSTALL_ROOT` in the place of `/mnt` | Which exit status: the test asserts that it is not 0 |
+| N12 | `tests/provision/install.rs::reboot`, with a `systemctl` that notes its call; `tests/provision/install.rs::reboots_through_the_stand_in` for the restart through `NXF_SYSTEMCTL` and not through the `systemctl` of `PATH` | A real restart |
+| N13 | `tests/provision/install.rs::refuses_a_managed_system` | Which exit status: the test asserts that it is not 0. The line beneath the outcome. The same with `--mounted` |
+| N14 | `tests/provision/install.rs::mounted`: its stand-in for `/mnt` is a directory with nothing mounted on it | What `/mnt/etc/nixos` holds, the arguments of `nixos-install` and the outcome: the test asserts the exit status 0, one call of `nixos-install` and the `Host key` line. That the system lands in memory |
+| N15 | `tests/provision/install.rs::json`; `tests/provision/install.rs::json_is_live` holds `nixos-install` back and asserts its line on standard error before it is released | The `system` of an installation whose profile is not found, which is null |
+| N16 | `tests/provision/install.rs::json_refusal`, for N3 and N7 | The other refusals |
 
-`tests/install.rs::root_is_the_last_mount` covers which line of
+`tests/provision/install.rs::root_is_the_last_mount` covers which line of
 `/proc/mounts` decides whether the system runs from memory, on text it is
 given.
 

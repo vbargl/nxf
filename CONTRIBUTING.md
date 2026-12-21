@@ -83,48 +83,26 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 
 ## Layout
 
-| Path | Holds |
+| Path | Responsibility |
 | --- | --- |
-| `docs/features/` | Short feature briefs and use-case scenarios for acceptance tests |
-| `src/main.rs` | The program; it only calls `cli::main` |
-| `src/lib.rs` | The list of the modules |
-| `src/cli.rs` | The commands and their routing; no logic |
-| `src/tasks.rs` | The task table, and planning and running tasks |
-| `src/results.rs` | What nxf says to programs with `--json`, and reads back: a task's outcome, a refusal, the machines of a rollout, an installation |
-| `src/auto_update.rs` | The unattended run: which task comes next, verifying its switch, and saving the results |
-| `src/socket.rs` | The talk between a client and `nxf serve`: frames, the decoder and the request |
-| `src/serve.rs` | `nxf serve` validates one request and runs it as the user `nxf` with a terminal or pipes |
-| `src/forward.rs` | The client finds the socket, sends a request and relays the terminal |
-| `src/health.rs` | Running the configuration's health checks until they pass or time runs out |
-| `src/strategy.rs` | How the automatic update treats each input: `off`, `flag` or `report`, read from the configuration in the checkout |
-| `src/hold.rs` | The hold on automatic updates |
-| `src/hooks.rs` | The configuration's check hook before an automatic update and its failure hook after a failed one |
-| `src/hosts.rs` | The hosts file: SSH destinations, with everything else ignored |
-| `src/fleet.rs` | Running nxf on the machines of a hosts file over ssh, and the upgrade in waves |
-| `src/init.rs` | Founding a machine flake from a template |
-| `src/install.rs` | Installing from an installer: disks, nixos-install, host key, records |
-| `src/rollout.rs` | Installing the machines of a hosts file that nxf does not manage |
-| `src/contexts.rs` | Named mTLS targets and the input revision table |
-| `src/status.rs` | The status report, the running system's flake commit and the updater's latest result |
-| `src/doctor.rs` | The doctor's checks |
-| `src/output.rs` | Terminal styles, rows, label columns, phase headings, outcomes, streaming diagnostics, the one document of a run (`data`) and the diversion of its text to standard error (`divert`) |
-| `src/progress.rs` | Nix activity decoding, derivation counts and active package names |
-| `src/git.rs` | Git helpers |
-| `src/flake.rs` | Flake helpers: the checkout, updating inputs, reading the lockfile |
-| `src/nixos.rs` | NixOS helpers: nh, dix, the running system, package changes, sizes, the update service |
-| `src/env.rs` | The environment: the name of each variable nxf reads, and the readers of its values |
-| `src/process.rs` | Child processes: running them, with a deadline, reading their output and error together or apart, the one shape of their failures, and the atomic write of a file |
-| `src/ssh.rs` | Reaching a machine over ssh: the options, the trust of its host key, the quoting of the remote command |
-| `src/state.rs` | The state: the per-user and the updater's directories, build records, marks of unhealthy sources, source roots and the marks of the trees whose sources are kept, the places of the hold and of the updater's results |
-| `src/time.rs` | The clock, a time as `date` reads and writes it, and how long ago a time was |
-| `src/text.rs` | Escape-sequence removal and clipping to terminal cells |
-| `nix/package.nix` | The package |
-| `nix/module.nix` | The NixOS module |
-| `nix/module-check.nix` | The check that evaluates the module |
-| `nix/shared-records-check.nix` | The NixOS VM test of migration, protected build records and source roots |
-| `nix/task-socket-check.nix` | The NixOS VM test of socket access, per-user summaries, automatic updates and permission checks |
-| `nix/init-module.nix` | The generator of `nix/nxf.nix` from the options of the module |
-| `nix/nxf.nix` | The module file `nxf init` writes; generated, renew it with `just generate` |
+| `flake.nix`, [nix/default.nix](nix/default.nix) | Flake inputs and public outputs |
+| [nix/packages/](nix/packages/) | The wrapped Rust executable, installer provisioning tool and generated init module |
+| [nix/lib/](nix/lib/) | Machine flake helpers for NixOS and runtime secret references |
+| [nix/modules/nxf/](nix/modules/nxf/) | Service options, local socket, mTLS API, permissions and automatic updates |
+| [nix/templates/](nix/templates/) | Generator and committed `nxf.nix` included in the executable by `nxf init` |
+| [nix/checks/](nix/checks/) | Flake checks and NixOS VM tests |
+| `src/main.rs`, `src/lib.rs` | Executable entry point and Rust module tree |
+| [src/client/](src/client/) | Command routing, operator contexts, status and diagnostics |
+| [src/machine/](src/machine/) | Editable files, machine requests, activation, rollback and recovery |
+| [src/platform/](src/platform/) | Git, NixOS, lockfiles, environment, processes, state and time |
+| [src/provision/](src/provision/) | Machine initialization, installation, SSH hosts and rollout |
+| [src/terminal/](src/terminal/) | Text, progress and terminal output |
+| [src/transport/](src/transport/) | Local socket, terminal forwarding and mTLS RPC |
+| [src/updates/](src/updates/) | Task execution, automatic updates, policies, hooks, health and results |
+| `proto/machine.proto`, `build.rs` | Wire protocol and code generation |
+| [tests/](tests/) | Integration tests grouped like `src/`, with shared fixtures in `common/` |
+| [docs/decisions/](docs/decisions/), [docs/features/](docs/features/) | Architecture decisions, behavior and acceptance scenarios |
+| [scripts/](scripts/), [.github/workflows/](.github/workflows/) | Release tooling, its tests and CI |
 
 - The version lives in `Cargo.toml`; the package reads it. Releases bump the
   patch version automatically. Set a higher minor or major version explicitly
@@ -180,7 +158,7 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 
 - `config`, `status`, `doctor`, `version`, `init`, `install`, `rollout`, `hold`,
   `release`, `auto-update` and the hidden `serve` are commands: the variants of `Cmd` in
-  `src/cli.rs`, which clap lists with `help`. A new command is a variant, an
+  `src/client/cli.rs`, which clap lists with `help`. A new command is a variant, an
   arm of `run_command` and a decision about checkout and socket access.
   A command is recognised only as the first word, so `nxf test status`
   is an unknown task. A command refuses a word it does not take: `nxf version update`
@@ -188,7 +166,7 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
   `--inputs`. Context selection and credentials stay on the client.
 - Everything else is a list of tasks. Unknown words are an error and nothing
   runs.
-- Tasks are the entries of `TASKS` in `src/tasks.rs` and run in that order,
+- Tasks are the entries of `TASKS` in `src/updates/tasks.rs` and run in that order,
   each at most once. Place a new task where it belongs in the order. An entry
   holds what the task is, does and says, so a new task is one entry. No code
   matches on the name of a task, except `auto-update`, which decides which
@@ -199,10 +177,10 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 - Scripts get results from `--json`, never from terminal output, and so do
   the programs of nxf that run each other: `rollout` reads `install --json`,
   and SSH commands with `--config` read `--json` of the machines. A word of a
-  result is a value of an enum. The shapes that `src/results.rs` owns, which
+  result is a value of an enum. The shapes that `src/updates/results.rs` owns, which
   are the outcomes of tasks, a refusal, the machines of a rollout and an
   installation, have one writer there, and one reader there where a program
-  of nxf reads them. The document of `status --json` is written by `src/status.rs`, and
+  of nxf reads them. The document of `status --json` is written by `src/client/status.rs`, and
   `rollout.rs` reads the fields it needs from it. Every task reports through
   `--json` without code of its own; keep it that way.
 - `auto-update` decides which task comes next from the task results, and
@@ -219,7 +197,7 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 - Four levels, each with one indentation and one style: the outcome (column
   0, bold and coloured, once, last), phase and section headings (column 0,
   bold), facts (indented by 2, plain), and support (muted). Use the functions
-  of `src/output.rs`; do not print with other indentation or styles.
+  of `src/terminal/output.rs`; do not print with other indentation or styles.
 - What matters most is plain or stronger; what merely accompanies it is muted.
   The cause of a failure is never muted.
 - One run has one outcome line. Do not repeat it as a phase result.
@@ -245,16 +223,20 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 - `just test` runs all tests; `just check` also checks the format of the Rust
   and the Nix sources and runs the lints and the flake checks. CI runs
   `just check`.
-- Each file in `tests/` mirrors a source file. Tests that change the process
+- Each `tests/<area>/main.rs` is a Cargo integration test target. Run one
+  area with `just test --test transport` or one module with
+  `just test --test transport rpc::`. Tests that change the process
   environment are in `tests/environment.rs`; they hold one lock and start no
-  nxf process. Shared fixtures are in `tests/common/mod.rs`.
+  nxf process. Peak memory checks run in a separate binary from
+  `tests/stream_memory.rs` because they measure the entire process.
+  Shared fixtures are in `tests/common/mod.rs`.
 - Give a test a short name that does not repeat the file name, and a doc
   comment that says what must hold.
 - Add or update tests with every change of behaviour.
 - The installation of a real machine cannot be a test here. After a change to
   `install.rs` or `rollout.rs`, run `nxf rollout` against a virtual
   machine that starts as another system, and run it a second time.
-- `tests/rollout.rs` plays an installation without a machine. Its mock ssh
+- `tests/provision/rollout.rs` plays an installation without a machine. Its mock ssh
   keeps the files it is sent, reports a host key as the JSON of `nxf install
   --json` and answers as a managed machine from then on. A mock `nix` names
   the source of the template and does nothing on `nix copy`; a test that looks
@@ -276,7 +258,7 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
   | `NXF_INSTALL_ROOT` | Where the new system is mounted, `/mnt`; when it is set, install does not require root |
   | `NXF_INSTALLER` | The answer whether the system runs from memory: `yes`, anything else is no |
   | `NXF_DISKO` | The script of the disk layout |
-  | `NXF_PACKAGE` | The package that rollout copies to the machines, for an nxf that does not run from the Nix store; `tests/rollout.rs` sets it |
+  | `NXF_PACKAGE` | The package that rollout copies to the machines, for an nxf that does not run from the Nix store; `tests/provision/rollout.rs` sets it |
 
 - These variables are settings, for an operator or the module:
 
@@ -310,7 +292,7 @@ A change of behaviour is done when all of this holds:
 - The brief of the feature is current; see
   [Feature descriptions](#feature-descriptions).
 - The [README](README.md) describes the behaviour.
-- `nix/nxf.nix` is renewed when the options of the module changed; see
+- `nix/templates/nxf.nix` is renewed when the options of the module changed; see
   [Layout](#layout).
 
 ## Releases

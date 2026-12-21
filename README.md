@@ -1,7 +1,7 @@
 # nxf
 
 `nxf` manages each NixOS machine's own Git flake in `/etc/nixos`.
-The machine owns its pins, activation and recovery.
+The machine owns its pins, activation and recovery. See [the machine flake](#nixos-module) for a minimal configuration.
 
 ## Direct management
 
@@ -393,22 +393,38 @@ service and system configuration are still enabled through the module below.
 
 ### NixOS module
 
-The flake provides the package and a NixOS module:
+In `/etc/nixos/flake.nix`, use `nxf.lib.mkMachine` to build the machine's
+`default` configuration. It imports the nxf module and passes `inputs` to
+the machine's own modules. The machine selects its hardware and services.
 
 ```nix
 {
   inputs.nxf.url = "github:vbargl/nxf";
 
-  outputs = { nixpkgs, nxf, ... }: {
-    nixosConfigurations.default = nixpkgs.lib.nixosSystem {
+  outputs = inputs@{ nxf, ... }: {
+    nixosConfigurations.default = nxf.lib.mkMachine {
+      inherit inputs;
+      system = "x86_64-linux";
       modules = [
-        nxf.nixosModules.default
-        { services.nxf.autoUpdate.enable = true; }
+        ./hardware.nix
+        ./configuration.nix
+        { services.nxf.managed = true; }
       ];
     };
   };
 }
 ```
+
+The helper uses nxf's nixpkgs input. If the machine pins nixpkgs itself,
+set `inputs.nxf.inputs.nixpkgs.follows = "nixpkgs";`. A machine that already
+uses `nixpkgs.lib.nixosSystem` can import `nxf.nixosModules.default` directly.
+Both forms leave services disabled until the machine enables them.
+
+For the default checkout, `nxf.lib.secretPath "app/key"` returns the string
+`/etc/nixos/secrets/app/key`. Use `nxf.lib.secretCredential "key" "app/key"`
+as one item in a systemd service's `serviceConfig.LoadCredential`. The library
+builds runtime references without reading secret values. See
+[the library](nix/lib/default.nix) and [the repository layout](CONTRIBUTING.md#layout).
 
 `services.nxf.enable` installs the command and sets `NXF_FLAKE` to
 `services.nxf.flake` (default `/etc/nixos`). It also creates the user and the

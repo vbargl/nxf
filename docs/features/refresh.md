@@ -29,6 +29,6 @@ Boundaries:
 
 ## Existing verification
 
-- R1–R4: `tests/tasks.rs::refresh`.
-- R5: `tests/tasks.rs::refresh_dry_run`.
-- R6: `tests/socket.rs::refresh`.
+- R1–R4: `tests/updates/tasks.rs::refresh`.
+- R5: `tests/updates/tasks.rs::refresh_dry_run`.
+- R6: `tests/transport/socket.rs::refresh`.

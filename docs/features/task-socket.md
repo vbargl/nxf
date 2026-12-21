@@ -98,7 +98,7 @@ Boundaries:
 
 ## Existing verification
 
-Rust tests in this table live in `tests/socket.rs`.
+Rust tests in this table live in `tests/transport/socket.rs`.
 
 | ID | Covered by | Not covered |
 | --- | --- | --- |
@@ -114,19 +114,19 @@ Rust tests in this table live in `tests/socket.rs`.
 | S10 | `one_run_at_a_time` | |
 | S11 | `client_leaves`, `stubborn_descendant_is_killed` | |
 | S12 | `selection`, `empty_override_is_local` | |
-| S13 | `nix/task-socket-check.nix`, the flake check `task-socket` | |
-| S14 | `nix/task-socket-check.nix`; `nix/module-check.nix` for the rules of sudo and sudo-rs | |
+| S13 | `nix/checks/task-socket.nix`, the flake check `task-socket` | |
+| S14 | `nix/checks/task-socket.nix`; `nix/checks/module.nix` for the rules of sudo and sudo-rs | |
 | S15 | `incomplete_request_expires` | |
 | S16 | `request_limits` | |
 | S17 | `invalid_frame_stops_the_task` | |
 | S18 | `input_flood_keeps_output_flowing`, `oversized_input_keeps_output_flowing` | |
 | S19 | `stalled_output_releases_the_lock` | |
 | S20 | `fifo_lock_is_refused` | |
-| S21 | `managed_commands`, `one_run_at_a_time`, `nix/task-socket-check.nix` | Concurrent access and filesystem permissions are tested separately |
-| S22 | `peer_marker`, `nix/task-socket-check.nix` | |
-| S23 | `nix/task-socket-check.nix` | |
-| S24 | `nix/task-socket-check.nix` | Real system activation |
-| S25 | `nix/task-socket-check.nix` | |
+| S21 | `managed_commands`, `one_run_at_a_time`, `nix/checks/task-socket.nix` | Concurrent access and filesystem permissions are tested separately |
+| S22 | `peer_marker`, `nix/checks/task-socket.nix` | |
+| S23 | `nix/checks/task-socket.nix` | |
+| S24 | `nix/checks/task-socket.nix` | Real system activation |
+| S25 | `nix/checks/task-socket.nix` | |
 
 `frames` checks the wire format. `takes_only_the_look` checks the environment
 allowlist. `audit_escapes_arguments` and `audit_is_one_short_line` check the journal entry.

@@ -71,31 +71,31 @@ state directories; test user permissions and garbage collection only in a VM.
 
 Every test below runs in `just check`. The tests in `tests/` use a throwaway
 flake, the mock nh and isolated state directories. The
-[NixOS VM test](../../nix/shared-records-check.nix) is the flake check
+[NixOS VM test](../../nix/checks/shared-records.nix) is the flake check
 `shared-records`.
 
 | ID | Covered by | Not covered |
 | --- | --- | --- |
-| S1 | `tests/auto_update.rs::manual_build_skips_service_build`, with a conflicting local record that must not override the shared one | Two Unix users: the test runs as one user, and a second `NXF_STATE` stands in for the user `nxf` |
-| S2 | `nix/shared-records-check.nix` | |
-| S3 | `tests/tasks.rs::standalone_records` for a state that is separate from the updater location: the record is in `systems` of that state and the updater location does not exist afterwards; `tests/auto_update.rs::shared_state` for a state that is the updater location: the record is in `systems` there | For `shared_state`: that `systems` was missing before the run |
-| S4 | `tests/tasks.rs::shared_fallback` for `switch` and `tests/doctor.rs::record_destination` for the doctor, also when no separate fallback exists | |
-| S5 | `tests/tasks.rs::record_failures_are_nonfatal`, for `build`, `switch` and `update` | For `switch`, that nh is asked to switch: the test asserts the exit status 0 and the two warnings |
-| S6 | `tests/tasks.rs::imports_legacy_records` | That no other home is scanned: the test has one state directory |
-| S7 | `tests/tasks.rs::changed_during_build`, for a tracked edit and for a new commit: no record is written | The warning |
-| S8 | `tests/tasks.rs::update_build_identity`; `tests/tasks.rs::dirty_update_identity` for a checkout that had uncommitted changes before the update | |
-| S9 | `tests/tasks.rs::publishes_shared` for the shared record, the result link and the source roots, with a separate `NXF_STATE`; `tests/tasks.rs::imports_legacy_records` for status not importing; `tests/status.rs::json` for the summary that stays unread | No test has all of the Given in one run: `publishes_shared` has no legacy records and no summary, `imports_legacy_records` has no explicit `NXF_STATE` and no summary, and `json` has no legacy records and no explicit `NXF_STATE` |
-| S10 | `tests/tasks.rs::switch_builds_recorded_system` | |
+| S1 | `tests/updates/auto_update.rs::manual_build_skips_service_build`, with a conflicting local record that must not override the shared one | Two Unix users: the test runs as one user, and a second `NXF_STATE` stands in for the user `nxf` |
+| S2 | `nix/checks/shared-records.nix` | |
+| S3 | `tests/updates/tasks.rs::standalone_records` for a state that is separate from the updater location: the record is in `systems` of that state and the updater location does not exist afterwards; `tests/updates/auto_update.rs::shared_state` for a state that is the updater location: the record is in `systems` there | For `shared_state`: that `systems` was missing before the run |
+| S4 | `tests/updates/tasks.rs::shared_fallback` for `switch` and `tests/client/doctor.rs::record_destination` for the doctor, also when no separate fallback exists | |
+| S5 | `tests/updates/tasks.rs::record_failures_are_nonfatal`, for `build`, `switch` and `update` | For `switch`, that nh is asked to switch: the test asserts the exit status 0 and the two warnings |
+| S6 | `tests/updates/tasks.rs::imports_legacy_records` | That no other home is scanned: the test has one state directory |
+| S7 | `tests/updates/tasks.rs::changed_during_build`, for a tracked edit and for a new commit: no record is written | The warning |
+| S8 | `tests/updates/tasks.rs::update_build_identity`; `tests/updates/tasks.rs::dirty_update_identity` for a checkout that had uncommitted changes before the update | |
+| S9 | `tests/updates/tasks.rs::publishes_shared` for the shared record, the result link and the source roots, with a separate `NXF_STATE`; `tests/updates/tasks.rs::imports_legacy_records` for status not importing; `tests/client/status.rs::json` for the summary that stays unread | No test has all of the Given in one run: `publishes_shared` has no legacy records and no summary, `imports_legacy_records` has no explicit `NXF_STATE` and no summary, and `json` has no legacy records and no explicit `NXF_STATE` |
+| S10 | `tests/updates/tasks.rs::switch_builds_recorded_system` | |
 
-Beyond the scenarios, `tests/doctor.rs::linked_worktree` covers linked Git
+Beyond the scenarios, `tests/client/doctor.rs::linked_worktree` covers linked Git
 worktrees, and the VM test covers the repair of the directory's mode by
 tmpfiles and service-owned source roots that survive garbage collection.
-`tests/state.rs::sources_stay_until_replaced` covers that the source roots
+`tests/platform/state.rs::sources_stay_until_replaced` covers that the source roots
 of a build stay until those of the next build replace them.
-`tests/state.rs::sources_kept_once` covers that a build, and the switch of an
-upgrade, keep the sources of a tree once. `tests/state.rs::stale_mark_keeps_again`
+`tests/platform/state.rs::sources_kept_once` covers that a build, and the switch of an
+upgrade, keep the sources of a tree once. `tests/platform/state.rs::stale_mark_keeps_again`
 covers that a mark whose roots are gone or lead elsewhere does not skip the
-copy, and `tests/state.rs::partial_mark_keeps_again` that a mark with a root
+copy, and `tests/platform/state.rs::partial_mark_keeps_again` that a mark with a root
 missing, or a source gone from the store, does not skip it either.
 
 See the [operating documentation](../../README.md#status) for state paths and
