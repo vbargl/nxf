@@ -135,6 +135,20 @@ key = "../{role}.key"
             .output()
             .unwrap()
     };
+    assert!(query(&["config", "use", "reader"]).status.success());
+    for command in ["read", "edit", "upgrade", "rollback"] {
+        let denied = query(&[command]);
+        assert!(!denied.status.success(), "{denied:?}");
+        assert!(
+            String::from_utf8_lossy(&denied.stderr).contains("Certificate role"),
+            "{denied:?}"
+        );
+    }
+    let selected = query(&["status"]);
+    assert!(selected.status.success(), "{selected:?}");
+    assert!(String::from_utf8_lossy(&selected.stdout).contains("reader"));
+    assert!(query(&["read", "--context", "admin"]).status.success());
+    assert!(query(&["config", "use", "--local"]).status.success());
     let nodes = query(&["status", "--all"]);
     assert!(nodes.status.success(), "{:?}", nodes);
     assert_eq!(

@@ -144,7 +144,7 @@ fn json_refusals() {
     let parser = refused(&["--json", "build", "--frob"], 2);
     assert_eq!(parser["error"], "unexpected argument '--frob' found");
 
-    for arg in ["nosuch", "--config"] {
+    for arg in ["nosuch", "--hosts"] {
         let input = refused(&["status", "--json", arg], 2);
         assert!(input["error"]
             .as_str()

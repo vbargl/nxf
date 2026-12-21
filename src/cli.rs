@@ -71,6 +71,14 @@ struct Machines {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// List mTLS contexts or manage the default target.
+    Config {
+        /// Use this TOML file for all context operations.
+        #[arg(long, global = true, value_name = "FILE")]
+        config: Option<PathBuf>,
+        #[command(subcommand)]
+        action: Option<crate::contexts::Action>,
+    },
     /// Fetch editable files, optionally including named secrets.
     Read {
         #[command(flatten)]
@@ -127,11 +135,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
         /// Query every mTLS context in the operator's nxf/contexts.toml.
-        #[arg(long, conflicts_with_all=["context","endpoint"])]
+        #[arg(long, conflicts_with_all=["context","endpoint","local"])]
         all: bool,
-        /// Query one named mTLS context.
-        #[arg(long, conflicts_with_all=["endpoint"])]
-        context: Option<String>,
         /// Show input revisions, optionally limited to a list such as nxf,personal.
         #[arg(long, num_args=0..=1, value_delimiter=',', value_name="NAMES", conflicts_with="json")]
         inputs: Option<Vec<String>>,
@@ -255,6 +260,7 @@ fn help() -> clap::Command {
         (
             "Machine",
             &[
+                ("config", "List, add, select or remove mTLS contexts"),
                 ("status", "Show running and confirmed revisions"),
                 ("read", "Fetch editable files as JSON"),
                 ("edit", "Edit and apply the machine configuration"),
@@ -383,6 +389,23 @@ fn run_tasks(args: RunArgs) -> ExitCode {
             Err(error) => fail(&error, args.json),
         };
     }
+    if upgrade && !args.fleet {
+        match crate::contexts::current(None) {
+            Err(e) => return fail(&e, args.json),
+            Ok(Some(name)) => {
+                if args.refresh {
+                    return fail("Managed upgrades do not accept --refresh", args.json);
+                }
+                return match crate::contexts::named(None, &name).and_then(|target| {
+                    target.run(json!({"op":"upgrade","inputs":&args.words[1..]}), args.json)
+                }) {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(e) => fail(&e, args.json),
+                };
+            }
+            Ok(None) => (),
+        }
+    }
     if let Some(code) = forward_request(args.json) {
         return code;
     }
@@ -416,6 +439,7 @@ fn run_tasks(args: RunArgs) -> ExitCode {
 
 fn run_command(command: Cmd) -> Result<bool, String> {
     match command {
+        Cmd::Config { config, action } => crate::contexts::configure(config.as_deref(), action),
         Cmd::Api {
             listen,
             ca,
@@ -425,14 +449,16 @@ fn run_command(command: Cmd) -> Result<bool, String> {
         Cmd::MachineRequest => crate::management::worker(),
         Cmd::ApiWorker => crate::rpc::socket_worker(),
         Cmd::Recover => crate::transaction::execute(&json!({"op":"recover"})).map(|_| true),
-        Cmd::Read { target, secrets } => target.run(json!({"op":"read","secrets":secrets}), true),
+        Cmd::Read { target, secrets } => target
+            .resolve()?
+            .run(json!({"op":"read","secrets":secrets}), true),
         Cmd::Edit {
             target,
             secrets,
             force,
             json,
-        } => target.edit(secrets, force, json),
-        Cmd::Rollback { target, json } => target.run(json!({"op":"rollback"}), json),
+        } => target.resolve()?.edit(secrets, force, json),
+        Cmd::Rollback { target, json } => target.resolve()?.run(json!({"op":"rollback"}), json),
         Cmd::Status {
             target,
             checkedout,
@@ -440,7 +466,6 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             inputs,
             json,
             all,
-            context,
         } => {
             let selected = inputs.as_deref();
             let names = selected.unwrap_or_default();
@@ -451,14 +476,19 @@ fn run_command(command: Cmd) -> Result<bool, String> {
             {
                 return Err("Supply distinct, non-empty input names".into());
             }
-            if all || context.is_some() || target.endpoint.is_some() {
+            if all || target.context.is_some() || target.endpoint.is_some() {
                 if checkedout || detailed {
                     return Err("Remote status accepts --inputs or --json".into());
                 }
                 if target.endpoint.is_some() {
                     return target.remote_status(selected, json);
                 }
-                return crate::contexts::status(context.as_deref(), selected, json);
+                return crate::contexts::status(
+                    target.config.as_deref(),
+                    target.context.as_deref(),
+                    selected,
+                    json,
+                );
             }
             status::report(&status::Options {
                 checkedout,
@@ -590,12 +620,11 @@ impl Cmd {
     fn via_socket(&self) -> bool {
         match self {
             Cmd::MachineRequest => true,
-            Cmd::Status {
-                target,
-                all,
-                context,
-                ..
-            } => !all && context.is_none() && target.endpoint.is_none(),
+            Cmd::Status { target, all, .. } => {
+                !all && target.config.is_none()
+                    && target.context.is_none()
+                    && target.endpoint.is_none()
+            }
             Cmd::Doctor { machines }
             | Cmd::Version {
                 system: true,
@@ -630,7 +659,8 @@ impl Cmd {
                 init::directory(dir.as_deref()).is_ok_and(|dir| dir == flake::location().dir)
             }
             Cmd::AutoUpdate { .. } => true,
-            Cmd::Api { .. }
+            Cmd::Config { .. }
+            | Cmd::Api { .. }
             | Cmd::ApiWorker
             | Cmd::MachineRequest
             | Cmd::Recover
@@ -734,8 +764,16 @@ pub fn main() -> ExitCode {
         Err(error) => error.exit(),
     };
     match cli.command {
-        Some(command) => {
+        Some(mut command) => {
             let json = command.json();
+            if let Cmd::Status {
+                target, all: false, ..
+            } = &mut command
+            {
+                if let Err(e) = target.select() {
+                    return fail(&e, json);
+                }
+            }
             if command.via_socket() {
                 if let Some(code) = forward_request(json) {
                     return code;

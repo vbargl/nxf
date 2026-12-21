@@ -53,7 +53,8 @@ Use `--json` for scripts. `nxf read` always returns JSON.
 
 | Command | Action |
 | --- | --- |
-| `nxf status` | Show the local node and its running and confirmed revisions |
+| `nxf config` | List named mTLS contexts and the current selection |
+| `nxf status` | Show the selected node and its running and confirmed revisions |
 | `nxf status --inputs` | Add a table of running input revisions |
 | `nxf status --all --inputs nxf,personal` | Compare selected inputs across all mTLS contexts |
 | `nxf status --context laptop` | Show one named mTLS target |
@@ -432,21 +433,44 @@ The options of the module are not kept compatible between 0.x versions of nxf.
 
 ### Named mTLS contexts
 
-Add one section per machine to `$XDG_CONFIG_HOME/nxf/contexts.toml`
-(default `~/.config/nxf/contexts.toml`). Relative paths start at the
-directory containing that file. Keep private keys in separate files.
+Register a machine once. The endpoint must use HTTPS. The command stores
+file paths and leaves the selected target unchanged.
 
-```toml
-[contexts.laptop]
-endpoint = "https://laptop.example.org:7443"
-ca = "laptop/ca.pem"
-cert = "laptop/admin.pem"
-key = "laptop/admin-key.pem"
+```sh
+nxf config add laptop --endpoint https://laptop.example.org:7443
+nxf config
+nxf status --context laptop
+nxf status --all --inputs
 ```
 
-`nxf status --all` queries these machines in parallel. Use
-`nxf status --context laptop` for one machine. Without a target, status
-stays local. Failed machines keep their rows and the command exits nonzero.
+By default, nxf looks for `ca.pem`, `admin.pem` and `admin-key.pem` in
+`~/.local/share/nxf/operators/<name>/`. Pass `--ca`, `--cert` and `--key`
+to use other files. The client stores contexts in
+`$XDG_CONFIG_HOME/nxf/contexts.toml` (default `~/.config/nxf/contexts.toml`).
+
+Use `--config FILE` to select a single TOML file for a command. For example,
+`nxf config --config lab.toml use laptop` and `nxf status --config lab.toml`
+share the same selection. An explicit file requires a selected context,
+`--context NAME` or `status --all`. Relative PEM paths in the file resolve
+from its directory.
+
+**Selecting a context changes the target of writes.** `nxf config use laptop`
+sets the default for `status`, `read`, `edit`, `upgrade` and `rollback`.
+Use `--context NAME`, explicit endpoint credentials or `--local` for one
+command. By default these commands run locally. Automatic updates and
+SSH rollouts ignore the selection.
+
+```sh
+nxf config use laptop
+nxf status
+nxf status --local
+nxf config use --local
+nxf config remove laptop
+```
+
+Switch away from the active context before removing it. Removal keeps the
+credential files. `nxf status --all` queries all configured machines in
+parallel. Failed machines keep their rows and the command exits nonzero.
 
 Add `--inputs` to show a second table with one column per running input.
 Use `--inputs nxf,personal` to select columns in that order. This also

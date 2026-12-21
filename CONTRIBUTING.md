@@ -36,9 +36,9 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
   files, identities, presets or cluster. What is specific to one environment
   enters through general interfaces only: the options of the module, the
   health checks, and a template given by reference.
-- Remote work is nxf running itself on each machine over ssh. `status`,
+- Named contexts select one mTLS target on the client. The SSH commands
   `hold`, `release`, `version` and `doctor` take `--config`; tasks never do.
-  `rollout` is the one command that changes the system of machines; `hold`
+  `rollout` changes the system across multiple machines. `hold`
   and `release` with `--config` write only the hold of each machine. Without
   `--upgrade` rollout changes only the machines that nxf does not manage:
   it must stay repeatable,
@@ -179,15 +179,14 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 
 ## Commands and tasks
 
-- `status`, `doctor`, `version`, `init`, `install`, `rollout`, `hold`,
+- `config`, `status`, `doctor`, `version`, `init`, `install`, `rollout`, `hold`,
   `release`, `auto-update` and the hidden `serve` are commands: the variants of `Cmd` in
   `src/cli.rs`, which clap lists with `help`. A new command is a variant, an
   arm of `run_command` and a decision about checkout and socket access.
   A command is recognised only as the first word, so `nxf test status`
   is an unknown task. A command refuses a word it does not take: `nxf version update`
-  fails instead of ignoring `update`. `status` and `rollout --upgrade` take
-  the names of inputs, so `nxf status update` fails as
-  `Unknown input: update`.
+  fails instead of ignoring `update`. Status accepts input names through
+  `--inputs`. Context selection and credentials stay on the client.
 - Everything else is a list of tasks. Unknown words are an error and nothing
   runs.
 - Tasks are the entries of `TASKS` in `src/tasks.rs` and run in that order,
@@ -200,7 +199,7 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
   other tasks: that keeps each task in its own place of the order.
 - Scripts get results from `--json`, never from terminal output, and so do
   the programs of nxf that run each other: `rollout` reads `install --json`,
-  and the commands with `--config` read `--json` of the machines. A word of a
+  and SSH commands with `--config` read `--json` of the machines. A word of a
   result is a value of an enum. The shapes that `src/results.rs` owns, which
   are the outcomes of tasks, a refusal, the machines of a rollout and an
   installation, have one writer there, and one reader there where a program

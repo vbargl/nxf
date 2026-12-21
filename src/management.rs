@@ -6,6 +6,15 @@ use std::{io::Read, path::PathBuf, process::Command};
 #[derive(clap::Args, Default)]
 #[group(multiple = true)]
 pub struct Target {
+    /// Read mTLS contexts from one TOML file.
+    #[arg(long, value_name="FILE", conflicts_with_all=["local","endpoint"])]
+    pub config: Option<PathBuf>,
+    /// Use a named mTLS context for this command.
+    #[arg(long, conflicts_with = "endpoint")]
+    pub context: Option<String>,
+    /// Ignore the selected context and operate on this machine.
+    #[arg(long,conflicts_with_all=["endpoint","context"])]
+    pub local: bool,
     /// Direct HTTPS address of a managed PC.
     #[arg(long, requires_all=["ca","cert","key"])]
     pub endpoint: Option<String>,
@@ -21,6 +30,20 @@ pub struct Target {
 }
 
 impl Target {
+    pub(crate) fn select(&mut self) -> Result<(), String> {
+        if self.endpoint.is_none() && self.context.is_none() && !self.local {
+            self.context = crate::contexts::current(self.config.as_deref())?;
+        }
+        Ok(())
+    }
+    pub(crate) fn resolve(mut self) -> Result<Self, String> {
+        self.select()?;
+        match &self.context {
+            Some(name) => crate::contexts::named(self.config.as_deref(), name),
+            None => Ok(self),
+        }
+    }
+
     pub(crate) fn fetch_status(&self, inputs: bool) -> Result<Value, String> {
         let status = self.call(&json!({"op":"status","includeInputs":inputs}))?;
         if inputs && !status["runningInputs"].is_object() {
@@ -162,7 +185,11 @@ impl Target {
             ]],
         );
         output::line("");
-        let mut flags = String::new();
+        let mut flags = if self.endpoint.is_none() {
+            String::from(" --local")
+        } else {
+            String::new()
+        };
         if let (Some(url), Some(ca), Some(cert), Some(key)) =
             (&self.endpoint, &self.ca, &self.cert, &self.key)
         {
@@ -244,7 +271,7 @@ impl Upgrade {
         } else {
             None
         };
-        self.target.run(
+        self.target.resolve()?.run(
             json!({"op":"upgrade","timeout":timeout,"inputs":self.inputs}),
             self.json,
         )
@@ -261,6 +288,9 @@ pub fn use_upgrade() -> bool {
                     "-h" | "--help"
                         | "--try"
                         | "--timeout"
+                        | "--config"
+                        | "--context"
+                        | "--local"
                         | "--endpoint"
                         | "--ca"
                         | "--cert"
