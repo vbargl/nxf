@@ -1,0 +1,121 @@
+# Direct management
+
+One PC owns its flake, tests changes locally and recovers without the client.
+
+## Brief
+
+Operators can manage a PC through its Unix socket or its direct
+[gRPC API](../../proto/machine.proto). Each machine chooses its inputs and
+modules. The agent serializes changes. Opening the editor holds no lock.
+
+### Install trust
+
+Enable the module in the machine configuration before installation.
+
+```nix
+services.nxf = {
+  api.enable = true;
+  api.listen = "192.0.2.10:7443";
+  autoUpdate.enable = true;
+};
+```
+
+From a trusted installer, after installing to a mounted target and before
+rebooting, run the following with a new operator directory on separate,
+protected storage. Use the DNS name the client will connect to.
+
+```sh
+nix run .#provision -- pc.example.org /mnt /media/operator/pc
+```
+
+The helper installs `ca.pem`, `server.pem` and `server-key.pem` in
+`/mnt/etc/nxf/pki`. It refuses an existing PKI. The operator directory
+receives the CA certificate and signing key plus the first administrator
+certificate and key. Keep `ca-key.pem` offline. The generated CA lasts ten
+years and leaf certificates one year. Replace certificates before expiry.
+
+Existing issuers can instead provision the files named by `api.ca`,
+`api.cert` and `api.key`. Use a DNS SAN and serverAuth for the server.
+Issue each client a clientAuth certificate with exactly one organizational
+unit, `reader` or `admin`. Readers can see revisions, a pending trial and
+update outcomes. Admins can read and deploy arbitrary Nix code, including
+explicit secret operations. Treat this as root-equivalent access.
+
+Restart `nxf-api.service` after changing credentials, listen address or
+server binary. A switch keeps its current server alive. To revoke trust
+before expiry, rotate the CA and replace credentials on affected machines.
+
+### Edit
+
+- `nxf edit` uses `EDITOR` locally. Keep the `-- path#sha --` headers.
+  Add a file with `-- path --`. Remove its whole section to delete it.
+- Include a secret with `--secret secrets/key`. Without a SHA an existing
+  secret conflicts unless `--force` explicitly allows blind replacement.
+  The editor keeps a private copy on failure. Remove it after resolving
+  the conflict, especially if it contains secrets.
+- The server checks changed files against the latest content. Unchanged
+  files preserve other edits. A conflict rejects the whole submission.
+  `flake.lock` stays on the PC. Edits use `nix flake lock` to reconcile
+  declarations and leave unchanged inputs pinned.
+- The first managed change adds `inputs.nxf.url` to a plain flake attribute
+  set if missing. Explicit output argument sets must accept `nxf` or
+  `...`. Subsequent edits cannot remove that input.
+
+Keep `secrets/` outside Git. Use `inputs.nxf.lib.secretPath "key"` to get
+the runtime string `/etc/nixos/secrets/key` for the default checkout.
+For example, set a service's `serviceConfig.LoadCredential` to
+`[ "key:${inputs.nxf.lib.secretPath "key"}" ]`. Never evaluate secret
+contents with Nix. Restart services that cache credentials when rotating
+them. Rollback keeps current secret values.
+
+### Upgrade and recovery
+
+`nxf upgrade --try --timeout 90s` activates a candidate and keeps the
+confirmed checkout and boot default. The default window is one minute.
+Repeat `nxf upgrade` with the same connection flags and no input names
+to confirm exactly that build. `nxf rollback` cancels a trial immediately.
+After confirmation rollback uses the previous rooted system and Git revision.
+
+The machine keeps the journal in `/var/lib/nxf/transaction.json`.
+`nxf-recover.timer` checks once a second. Recovery discards interrupted
+preparations, restores unconfirmed activations and finishes a durable
+confirmation even past the original deadline. A scheduled upgrade skips a
+pending trial. Managed automatic runs respect holds, hooks and input
+strategies, build the selected pins together and check health before
+confirmation.
+
+Boundaries:
+
+- Direct connections only. No central endpoint or outbound relay.
+- A private, clean Git directory on a filesystem supporting atomic
+  directory exchange. The checkout cannot be a mount point or linked
+  worktree. The service uses sudo to stage and exchange trees under /etc.
+- The editor accepts UTF-8 regular files, excluding symlinks, Git internals,
+  lockfile and build artifacts. Literal txtar separator lines cannot be
+  represented. Requests are limited to 16 MiB including serialization.
+- Services may have side effects that system rollback cannot undo.
+  Disk migration and partitioning are outside the management API.
+
+## Acceptance scenarios
+
+| ID | Given | When | Then |
+| --- | --- | --- | --- |
+| M1 | A reader certificate | Request files | The server denies access |
+| M2 | An open trial and a newer upstream revision | Confirm | Boot uses the tested pin without a new build |
+| M3 | A disconnected client | The trial expires | The timer reactivates the previous system |
+| M4 | A stale SHA | Submit multiple changes | The conflicting paths are reported and nothing is published |
+| M5 | A saved confirmation with a failed boot step | Recover | The same generation is published |
+| M6 | A pending trial | The automatic service starts | Its recorded result is skipped |
+| M7 | New source and secret files | Activation fails | Both disappear from the live checkout |
+| M8 | A mounted installation | Provision trust | The administrator and server chains validate and the signing key remains outside the target |
+
+## Existing verification
+
+| IDs | Tests |
+| --- | --- |
+| M1 | `tests/rpc.rs::roles` |
+| M2, M3, M6 | `nix/management-check.nix` with real TLS, Git, Nix and systemd and mock nh |
+| M4 | `tests/edit.rs::conflicts`, `tests/transaction.rs::queued_conflict` and `edit_conflict_and_secret_rollback` |
+| M5 | `tests/transaction.rs::recover_confirmation_and_rollback` |
+| M7 | `tests/transaction.rs::failed_edit_activation` |
+| M8 | Flake check `provision` |

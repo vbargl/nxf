@@ -316,6 +316,13 @@ fn input_table(lock: &Value, inputs: &[String], other: Option<&Value>) {
 
 /// With `json` only the comparison is printed, and no summary is marked as read.
 pub fn report(options: &Options) -> Result<(), String> {
+    let pending = crate::transaction::pending().or_else(|e| {
+        if crate::env::text(crate::env::MANAGED).is_some() {
+            Err(e)
+        } else {
+            Ok(None)
+        }
+    })?;
     let status = compare()?;
     let dir = &status.dir;
     let running_commit = status.commit();
@@ -350,7 +357,7 @@ pub fn report(options: &Options) -> Result<(), String> {
     }
 
     if options.json {
-        let comparison = json!({
+        let mut comparison = json!({
             "checkout": dir,
             "changes": status.changes,
             "inputs": flake::root_inputs(&status.lock),
@@ -367,10 +374,28 @@ pub fn report(options: &Options) -> Result<(), String> {
                 .and_then(|latest| latest.update)
                 .map(|update| update.to_json()),
         });
+        if let Some(trial) = pending {
+            comparison["pending"] = trial;
+        }
         output::data(&serde_json::to_string_pretty(&comparison).unwrap_or_default());
         return Ok(());
     }
 
+    if let Some(trial) = pending {
+        output::attention(
+            trial["message"]
+                .as_str()
+                .unwrap_or("Machine change pending"),
+        );
+        if let Some(deadline) = trial["deadline"].as_u64() {
+            output::fact("Deadline", &crate::time::shown(deadline));
+            output::fact("Candidate", trial["revision"].as_str().unwrap_or_default());
+            output::fact(
+                "Confirmed",
+                trial["previous"]["revision"].as_str().unwrap_or_default(),
+            );
+        }
+    }
     let running = status.running.to_string_lossy();
     if status.matches {
         output::verdict("Running system matches the checkout", &running, true);

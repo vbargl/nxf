@@ -317,6 +317,9 @@ fn upgraded(reply: &Reply) -> Result<String, String> {
         Some(255) | None => None,
         Some(_) => serde_json::from_str::<Value>(&reply.stdout).ok(),
     };
+    if reply.code == Some(0) && list.as_ref().is_some_and(|v| v["confirmed"] == true) {
+        return Ok("generation confirmed".to_string());
+    }
     let outcomes: Option<Vec<Outcome>> = list
         .as_ref()
         .and_then(|list| list.as_array()?.iter().map(Outcome::from_json).collect());

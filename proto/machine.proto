@@ -1,0 +1,32 @@
+syntax = "proto3";
+package nxf.v1;
+
+service Machine {
+  rpc Status(StatusRequest) returns (Reply);
+  rpc Read(ReadRequest) returns (Reply);
+  rpc Edit(EditRequest) returns (Reply);
+  rpc Upgrade(UpgradeRequest) returns (Reply);
+  rpc Rollback(RollbackRequest) returns (Reply);
+}
+
+message StatusRequest {}
+message ReadRequest { repeated string secrets = 1; }
+message EditRequest {
+  repeated FileChange files = 1;
+  bool force = 2;
+}
+message FileChange {
+  string path = 1;
+  optional string sha = 2;
+  oneof change {
+    string content = 3;
+    Delete delete = 4;
+  }
+}
+message Delete {}
+message UpgradeRequest {
+  optional uint64 timeout = 1;
+  repeated string inputs = 2;
+}
+message RollbackRequest {}
+message Reply { bytes json = 1; }

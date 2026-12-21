@@ -123,6 +123,14 @@ pub fn hold_file() -> PathBuf {
 /// task that `nxf serve` starts. None when another run holds it. The lock is
 /// kept while the file lives, and the system drops it when the process ends.
 pub fn run_lock() -> Result<Option<std::fs::File>, String> {
+    lock(false)
+}
+
+pub fn wait_lock() -> Result<std::fs::File, String> {
+    lock(true)?.ok_or_else(|| "Cannot acquire machine lock".to_string())
+}
+
+fn lock(wait: bool) -> Result<Option<std::fs::File>, String> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     let dir = updater_dir();
@@ -142,8 +150,13 @@ pub fn run_lock() -> Result<Option<std::fs::File>, String> {
     if !metadata.is_file() {
         return Err(format!("{} is not a regular file", file.display()));
     }
+    let flags = if wait {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_EX | libc::LOCK_NB
+    };
     // SAFETY: flock takes a file descriptor that lives through the call.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+    if unsafe { libc::flock(lock.as_raw_fd(), flags) } == 0 {
         return Ok(Some(lock));
     }
     let err = std::io::Error::last_os_error();

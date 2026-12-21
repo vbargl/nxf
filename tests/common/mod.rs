@@ -25,7 +25,8 @@ const GIT_ENV: [(&str, &str); 6] = [
 /// The variables that src/ reads, apart from HOME and PATH, which the fixture
 /// sets, and USER and TMPDIR, which nxf gets from the caller. The caller's
 /// values of these are removed before the fixture's own are set.
-const INHERITED: [&str; 26] = [
+const INHERITED: [&str; 27] = [
+    "NXF_MANAGED",
     "NXF_CLIENT_UID",
     "NXF_SOCKET",
     "NXF_BOOTED",

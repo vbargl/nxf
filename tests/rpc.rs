@@ -1,0 +1,157 @@
+mod common;
+
+use common::fixture;
+use serde_json::{json, Value};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn issue(dir: &Path, name: &str, subject: &str, issuer: Option<&str>) {
+    let mut command = Command::new("openssl");
+    command.current_dir(dir).args([
+        "req",
+        "-x509",
+        "-newkey",
+        "ed25519",
+        "-noenc",
+        "-days",
+        "1",
+        "-subj",
+        subject,
+        "-keyout",
+        &format!("{name}.key"),
+        "-out",
+        &format!("{name}.pem"),
+    ]);
+    if let Some(ca) = issuer {
+        command.args(["-CA", &format!("{ca}.pem"), "-CAkey", &format!("{ca}.key")]);
+        command.args(["-addext", "basicConstraints=critical,CA:FALSE"]);
+        if name == "server" {
+            command.args([
+                "-addext",
+                "subjectAltName=DNS:localhost",
+                "-addext",
+                "extendedKeyUsage=serverAuth",
+            ]);
+        } else {
+            command.args(["-addext", "extendedKeyUsage=clientAuth"]);
+        }
+    } else {
+        command.args(["-addext", "basicConstraints=critical,CA:TRUE"]);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Only a trusted, single-role certificate grants access, checked per RPC.
+#[test]
+fn roles() {
+    let fx = fixture();
+    let dir = &fx.dir;
+    issue(dir, "ca", "/CN=trusted", None);
+    issue(dir, "other", "/CN=untrusted", None);
+    issue(dir, "server", "/CN=localhost", Some("ca"));
+    issue(dir, "admin", "/CN=A/OU=admin", Some("ca"));
+    issue(dir, "reader", "/CN=R/OU=reader", Some("ca"));
+    issue(dir, "ambiguous", "/CN=B/OU=reader/OU=admin", Some("ca"));
+    issue(dir, "unknown", "/CN=C/OU=operator", Some("ca"));
+    issue(dir, "stranger", "/CN=S/OU=admin", Some("other"));
+    let address = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut server = Server(
+        fx.command(&[
+            "api",
+            "--listen",
+            &address.to_string(),
+            "--ca",
+            "ca.pem",
+            "--cert",
+            "server.pem",
+            "--key",
+            "server.key",
+        ])
+        .current_dir(dir)
+        .spawn()
+        .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(address).is_err() {
+        assert!(
+            server.0.try_wait().unwrap().is_none(),
+            "API exited before listening"
+        );
+        assert!(Instant::now() < deadline, "API startup timed out");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let endpoint = format!("https://localhost:{}", address.port());
+    let call = |name: &str, request: Value| {
+        nxf::rpc::call(
+            &endpoint,
+            &dir.join("ca.pem"),
+            &dir.join(format!("{name}.pem")),
+            &dir.join(format!("{name}.key")),
+            &request,
+        )
+    };
+    let status = fx
+        .command(&[
+            "status",
+            "--json",
+            "--endpoint",
+            &endpoint,
+            "--ca",
+            "ca.pem",
+            "--cert",
+            "reader.pem",
+            "--key",
+            "reader.key",
+        ])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let report: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["confirmed"], fx.head());
+    assert!(report.get("files").is_none());
+    for name in ["ambiguous", "unknown", "stranger"] {
+        assert!(call(name, json!({"op":"status"})).is_err(), "{name}");
+    }
+    let read = json!({"op":"read","secrets":[]});
+    for request in [
+        read.clone(),
+        json!({"op":"edit","files":[],"force":true}),
+        json!({"op":"upgrade","inputs":[],"timeout":null}),
+        json!({"op":"rollback"}),
+    ] {
+        let error = call("reader", request).unwrap_err();
+        assert!(error.contains("Certificate role"), "{error}");
+    }
+    let files = call("admin", read).unwrap();
+    assert!(files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "flake.nix"));
+    assert!(call("admin", json!({"op":"serve"})).is_err());
+    assert!(fx.nh_calls().is_empty());
+}

@@ -1,10 +1,38 @@
 # nxf
 
-`nxf` manages the local flake of a NixOS machine: the Git checkout in
-`NXF_FLAKE`, or `/etc/nixos` when unset, as nh does. It updates the flake
-inputs one at a time, builds the system with each update, and commits the
-lockfile only after the build passed. It works from any directory and needs no
-changes to the flake itself.
+`nxf` manages each NixOS machine's own Git flake in `/etc/nixos`.
+The machine owns its pins, activation and recovery.
+
+## Direct management
+
+Enable `services.nxf.api.enable = true` to use the
+[mTLS API](docs/features/management.md). It listens on `127.0.0.1:7443`
+by default. Set `services.nxf.api.listen` to a reachable interface and
+allow the port on the management network. The module leaves firewall rules
+to the operator. Use `services.nxf.managed = true` without the API for
+local management only.
+
+| Action | Command |
+| --- | --- |
+| Inspect editable sources | `nxf read` |
+| Edit and deploy | `EDITOR=vim nxf edit` |
+| Try an upgrade for one minute | `nxf upgrade --try` |
+| See the deadline | `nxf status` |
+| Confirm a trial, or upgrade if none is pending | `nxf upgrade` |
+| Cancel a trial or restore the previous generation | `nxf rollback` |
+
+Use the same commands remotely with the four connection flags below.
+
+```sh
+nxf status --endpoint https://pc.example.org:7443 \
+  --ca ca.pem --cert admin.pem --key admin-key.pem
+```
+
+In managed mode the local `nxf` group has administrator access. The
+machine rejects individual build and activation tasks through the socket.
+The standalone tasks and SSH fleet tools below remain available for
+existing installations. The managed workflow adds a required `nxf` input
+and stages changes together before activation.
 
 `nxf` is the Rust successor of `glue` from `vbargl/nixfiles`.
 

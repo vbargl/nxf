@@ -218,6 +218,16 @@ pub fn feed(command: &mut Command, input: &str) -> Result<Output, String> {
         .map_err(|err| cannot_run(command, err))
 }
 
+/// Run a local editor with the caller's terminal.
+pub fn interactive(command: &mut Command) -> Result<(), String> {
+    let status = command.status().map_err(|err| cannot_run(command, err))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Editor exited with {status}"))
+    }
+}
+
 /// Runs a command with no input and kills it at the deadline. With `merged`
 /// its standard error goes where its standard output goes.
 pub fn run_within(

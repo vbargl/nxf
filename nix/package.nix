@@ -9,6 +9,7 @@
   nh,
   nix,
   openssh,
+  protobuf,
   systemd,
 }:
 
@@ -24,13 +25,18 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../build.rs
+      ../proto
       ../src
       ../nix/nxf.nix
     ];
   };
   cargoLock.lockFile = ../Cargo.lock;
 
-  nativeBuildInputs = [ makeWrapper ];
+  nativeBuildInputs = [
+    makeWrapper
+    protobuf
+  ];
 
   # The tests need a Nix daemon and Git; they run from the dev shell and in CI.
   doCheck = false;

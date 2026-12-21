@@ -13,6 +13,10 @@ fn git(dir: &Path, args: &[&str]) -> Command {
     git
 }
 
+pub fn head(dir: &Path) -> Result<String, String> {
+    text(dir, &["rev-parse", "HEAD"]).map(|s| s.trim().to_owned())
+}
+
 fn succeeds(dir: &Path, args: &[&str]) -> bool {
     process::capture(&mut git(dir, args)).is_ok_and(|output| output.status.success())
 }

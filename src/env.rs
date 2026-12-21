@@ -12,6 +12,8 @@ pub const STATE: &str = "NXF_STATE";
 pub const SOCKET: &str = "NXF_SOCKET";
 /// Set by the socket server from the kernel's peer credentials.
 pub const CLIENT_UID: &str = "NXF_CLIENT_UID";
+pub const EDITOR: &str = "EDITOR";
+pub const MANAGED: &str = "NXF_MANAGED";
 /// Setting: the seconds each hook has to end; 60.
 pub const HOOK_TIMEOUT: &str = "NXF_HOOK_TIMEOUT";
 /// Setting: the seconds ssh has to connect to a machine; 10.

@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::management::{Target, Upgrade};
 use clap::{CommandFactory, Parser, Subcommand};
+use serde_json::json;
 
 use crate::results::{Outcome, Refusal};
 use crate::{
@@ -66,8 +68,50 @@ struct Machines {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Fetch editable files, optionally including named secrets.
+    Read {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long = "secret")]
+        secrets: Vec<String>,
+    },
+    /// Edit machine files together and deploy the result.
+    Edit {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long = "secret")]
+        secrets: Vec<String>,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore the previous confirmed machine generation.
+    Rollback {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Serve direct machine requests over mutual TLS.
+    Api {
+        #[arg(long)]
+        listen: String,
+        #[arg(long)]
+        ca: PathBuf,
+        #[arg(long)]
+        cert: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+    },
+    #[command(hide = true)]
+    MachineRequest,
+    #[command(hide = true)]
+    Recover,
     /// Show the running system's flake commit and inputs, compared with the checkout.
     Status {
+        #[command(flatten)]
+        target: Target,
         /// Show the checkout's revisions instead of the running system's.
         #[arg(long)]
         checkedout: bool,
@@ -266,6 +310,17 @@ fn run_tasks(args: RunArgs) -> ExitCode {
             Err(error) => fail(&error, args.json),
         };
     }
+    if args.json
+        && args.words.first().is_some_and(|s| s == "upgrade")
+        && forward::socket().is_some()
+        && !args.refresh
+    {
+        return match Target::default().run(json!({"op":"upgrade","inputs":&args.words[1..]}), true)
+        {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => fail(&error, true),
+        };
+    }
     if let Some(code) = forward_request(args.json) {
         return code;
     }
@@ -287,7 +342,37 @@ fn run_tasks(args: RunArgs) -> ExitCode {
 
 fn run_command(command: Cmd) -> Result<bool, String> {
     match command {
+        Cmd::Api {
+            listen,
+            ca,
+            cert,
+            key,
+        } => crate::rpc::serve(&listen, &ca, &cert, &key).map(|()| true),
+        Cmd::MachineRequest => crate::management::worker(),
+        Cmd::Recover => crate::transaction::execute(&json!({"op":"recover"})).map(|_| true),
+        Cmd::Read { target, secrets } => target.run(json!({"op":"read","secrets":secrets}), true),
+        Cmd::Edit {
+            target,
+            secrets,
+            force,
+            json,
+        } => target.edit(secrets, force, json),
+        Cmd::Rollback { target, json } => target.run(json!({"op":"rollback"}), json),
         Cmd::Status {
+            target,
+            checkedout,
+            detailed,
+            inputs,
+            machines,
+            json,
+        } if target.endpoint.is_some() => {
+            if checkedout || detailed || !inputs.is_empty() || machines.config.is_some() {
+                return Err("Remote status accepts only credentials and --json".into());
+            }
+            target.run(json!({"op":"status"}), json)
+        }
+        Cmd::Status {
+            target: _,
             checkedout,
             detailed,
             json,
@@ -432,8 +517,11 @@ fn run_command(command: Cmd) -> Result<bool, String> {
 impl Cmd {
     fn via_socket(&self) -> bool {
         match self {
-            Cmd::Status { machines, .. }
-            | Cmd::Doctor { machines }
+            Cmd::MachineRequest => true,
+            Cmd::Status {
+                machines, target, ..
+            } => machines.config.is_none() && target.endpoint.is_none(),
+            Cmd::Doctor { machines }
             | Cmd::Version {
                 system: true,
                 machines,
@@ -447,9 +535,11 @@ impl Cmd {
     /// Whether the command was given `--json`.
     fn json(&self) -> bool {
         match self {
-            Cmd::Status { json, .. } | Cmd::Install { json, .. } | Cmd::Rollout { json, .. } => {
-                *json
-            }
+            Cmd::Edit { json, .. }
+            | Cmd::Rollback { json, .. }
+            | Cmd::Status { json, .. }
+            | Cmd::Install { json, .. }
+            | Cmd::Rollout { json, .. } => *json,
             _ => false,
         }
     }
@@ -464,7 +554,13 @@ impl Cmd {
                 init::directory(dir.as_deref()).is_ok_and(|dir| dir == flake::location().dir)
             }
             Cmd::AutoUpdate { .. } => true,
-            Cmd::Serve
+            Cmd::Api { .. }
+            | Cmd::MachineRequest
+            | Cmd::Recover
+            | Cmd::Edit { .. }
+            | Cmd::Read { .. }
+            | Cmd::Rollback { .. }
+            | Cmd::Serve
             | Cmd::Install { .. }
             | Cmd::Rollout { .. }
             | Cmd::Hold { .. }
@@ -512,6 +608,17 @@ pub fn main() -> ExitCode {
     let first = std::env::args().nth(1).unwrap_or_default();
     // A command line that clap refuses has no parsed flag: look for the word.
     let refused_json = std::env::args().any(|arg| arg == "--json");
+    if first == "upgrade" && crate::management::use_upgrade() {
+        let args = match Upgrade::try_parse_from(std::env::args().skip(1)) {
+            Ok(args) => args,
+            Err(error) => return refuse(error, refused_json),
+        };
+        let json = args.json;
+        return match args.run() {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(error) => fail(&error, json),
+        };
+    }
     if !wants_command(&first) {
         return match TaskCli::try_parse() {
             Ok(cli) => run_tasks(cli.run),

@@ -483,6 +483,20 @@ pub fn run() -> Result<bool, String> {
             }
         },
     };
+    if _lock.is_some() && env::text(env::MANAGED).as_deref() == Some("1") {
+        refuse(
+            &mut socket,
+            "Use nxf upgrade, edit or rollback on a managed machine.",
+        );
+        return Ok(true);
+    }
+    if _lock.is_some() && crate::transaction::pending()?.is_some() {
+        refuse(
+            &mut socket,
+            "Machine change pending. Confirm with nxf upgrade or use nxf rollback.",
+        );
+        return Ok(true);
+    }
     let uid = peer(&socket)?;
     let audit = audit(uid, &request.args);
     let _ = io::stderr().write_all(audit.as_bytes());

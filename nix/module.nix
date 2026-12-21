@@ -136,6 +136,7 @@ let
     NXF_FLAKE = cfg.flake;
     # Build records every member's `nxf status` can read.
     NXF_STATE = "/var/lib/nxf";
+    NXF_MANAGED = if cfg.managed then "1" else "0";
     NXF_HOOK_TIMEOUT = toString auto.hooks.timeout;
     # Unattended: never ask, never hang.
     GIT_TERMINAL_PROMPT = "0";
@@ -173,6 +174,33 @@ in
 {
   options.services.nxf = {
     enable = lib.mkEnableOption "the nxf command for the machine's local flake";
+
+    managed = lib.mkOption {
+      type = lib.types.bool;
+      default = cfg.api.enable;
+      description = "Use staged automatic upgrades and restrict the socket to machine operations.";
+    };
+
+    api = {
+      enable = lib.mkEnableOption "the direct mutual TLS machine API";
+      listen = lib.mkOption {
+        type = lib.types.str;
+        default = "127.0.0.1:7443";
+        description = "IP address and port for the machine API.";
+      };
+      ca = lib.mkOption {
+        type = lib.types.str;
+        default = "/etc/nxf/pki/ca.pem";
+      };
+      cert = lib.mkOption {
+        type = lib.types.str;
+        default = "/etc/nxf/pki/server.pem";
+      };
+      key = lib.mkOption {
+        type = lib.types.str;
+        default = "/etc/nxf/pki/server-key.pem";
+      };
+    };
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -384,7 +412,75 @@ in
   };
 
   config = lib.mkMerge [
+    (lib.mkIf cfg.api.enable {
+      services.nxf.enable = true;
+      assertions = [
+        {
+          assertion =
+            cfg.managed
+            && builtins.all (p: lib.hasPrefix "/" p && !(lib.hasPrefix "/nix/store/" p)) [
+              cfg.api.ca
+              cfg.api.cert
+              cfg.api.key
+            ];
+          message = "The nxf API needs managed mode and absolute credential paths outside the Nix store.";
+        }
+      ];
+      systemd.services.nxf-api = {
+        description = "Manage this machine over mutual TLS";
+        wantedBy = [ "multi-user.target" ];
+        wants = [
+          "network-online.target"
+          "nxf-permissions.service"
+        ];
+        after = [
+          "network-online.target"
+          "nxf-permissions.service"
+        ];
+        restartIfChanged = false;
+        stopIfChanged = false;
+        unitConfig.X-StopOnRemoval = false;
+        path = runPath;
+        environment = runEnvironment;
+        serviceConfig = runService // {
+          LoadCredential = [
+            "ca:${cfg.api.ca}"
+            "cert:${cfg.api.cert}"
+            "key:${cfg.api.key}"
+          ];
+          ExecStart = "${lib.getExe cfg.package} api --listen ${lib.escapeShellArg cfg.api.listen} --ca %d/ca --cert %d/cert --key %d/key";
+          Restart = "on-failure";
+          RestartSec = 5;
+        };
+      };
+    })
     (lib.mkIf (cfg.enable || auto.enable) {
+      systemd.services.nxf-recover = {
+        description = "Recover interrupted nxf changes and expire trials";
+        wants = [ "nxf-permissions.service" ];
+        after = [ "nxf-permissions.service" ];
+        unitConfig = {
+          ConditionPathExists = "/var/lib/nxf/transaction.json";
+          X-StopOnRemoval = false;
+        };
+        restartIfChanged = false;
+        stopIfChanged = false;
+        path = runPath;
+        environment = runEnvironment;
+        serviceConfig = runService // {
+          Type = "oneshot";
+          TimeoutStartSec = "infinity";
+          ExecStart = "${lib.getExe cfg.package} recover";
+        };
+      };
+      systemd.timers.nxf-recover = {
+        unitConfig.X-StopOnRemoval = false;
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "*-*-* *:*:*";
+          AccuracySec = "100ms";
+        };
+      };
       environment.systemPackages = [ cfg.package ];
       environment.variables.NXF_FLAKE = cfg.flake;
 

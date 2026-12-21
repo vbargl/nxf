@@ -53,6 +53,17 @@ fn verify(tree: Option<&Tree>, previous: &Path) -> Option<Outcome> {
 /// Runs what comes next and adds its results as they come, so that a run
 /// that cannot go on keeps the results of what ran before.
 fn decide(results: &mut Vec<Outcome>) -> Result<(), String> {
+    if crate::transaction::pending()?.is_some() {
+        results.push(outcome(
+            UPDATE,
+            Kind::Skipped,
+            words(&["waiting for trial confirmation"]),
+        ));
+        return Ok(());
+    }
+    if crate::env::text(crate::env::MANAGED).as_deref() == Some("1") {
+        return managed(results);
+    }
     // One run at a time: a task that `nxf serve` started holds the lock.
     let Some(_lock) = state::run_lock()? else {
         results.push(outcome(
@@ -123,6 +134,59 @@ fn decide(results: &mut Vec<Outcome>) -> Result<(), String> {
     results.extend(switched);
     if activated {
         results.extend(verify(checkout.tree.as_ref(), &checkout.running));
+    }
+    Ok(())
+}
+
+fn managed(results: &mut Vec<Outcome>) -> Result<(), String> {
+    hold::forget_ended();
+    if let Some(hold) = hold::active() {
+        results.push(outcome(
+            UPDATE,
+            Kind::Skipped,
+            vec![format!("held: {}", hold.describe())],
+        ));
+        return Ok(());
+    }
+    if let Some(reason) = hooks::refused() {
+        results.push(outcome(UPDATE, Kind::Skipped, vec![reason]));
+        return Ok(());
+    }
+    let dir = flake::checkout()?;
+    let strategies = strategy::read(&dir, &flake::configuration(&dir)?)?;
+    let inputs = flake::root_inputs(&flake::lock(&dir)?)
+        .into_iter()
+        .filter(|input| strategies.of(input) != strategy::Strategy::Off)
+        .collect();
+    let result = crate::transaction::automatic(Some(inputs))?;
+    for failure in result["failures"].as_array().into_iter().flatten() {
+        let input = failure["input"].as_str().ok_or("Missing failed input")?;
+        if let Some(kind) = strategies.of(input).outcome() {
+            results.push(Outcome::new(
+                UPDATE,
+                vec![input.to_owned()],
+                kind,
+                vec![failure["reason"]
+                    .as_str()
+                    .unwrap_or("Update failed")
+                    .to_owned()],
+            ));
+        }
+    }
+    if let Some(reason) = result["skipped"].as_str() {
+        results.push(outcome(UPDATE, Kind::Skipped, vec![reason.to_owned()]));
+    } else {
+        results.push(outcome(UPDATE, Kind::Done, vec![]));
+        results.push(outcome(SWITCH, Kind::Done, vec![]));
+        match result["health"].as_str() {
+            Some("failed") => results.push(outcome(
+                "health",
+                Kind::Failed,
+                serde_json::from_value(result["details"].clone()).map_err(|e| e.to_string())?,
+            )),
+            Some("done") => results.push(outcome("health", Kind::Done, vec![])),
+            _ => {}
+        }
     }
     Ok(())
 }
