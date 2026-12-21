@@ -2,7 +2,6 @@
   self,
   lib,
   pkgs,
-  cfg,
 }:
 let
   strategy = lib.types.enum [
@@ -12,16 +11,9 @@ let
   ];
 in
 {
-  enable = lib.mkEnableOption "the nxf command for the machine's local flake";
-
-  managed = lib.mkOption {
-    type = lib.types.bool;
-    default = cfg.api.enable;
-    description = "Use staged automatic upgrades and restrict the socket to machine operations.";
-  };
+  enable = lib.mkEnableOption "machine management through the nxf mTLS API";
 
   api = {
-    enable = lib.mkEnableOption "the direct mutual TLS machine API";
     listen = lib.mkOption {
       type = lib.types.str;
       default = "127.0.0.1:7443";
@@ -55,8 +47,8 @@ in
     description = ''
       Directory of the machine flake: a local Git repository with a
       `flake.lock` and one configuration under `nixosConfigurations`. The
-      user `nxf` owns this private directory. Members of the group `nxf`
-      use the local socket to manage the machine.
+      user `nxf` owns this private directory. Operators manage it
+      through the machine API with a client certificate.
     '';
   };
 

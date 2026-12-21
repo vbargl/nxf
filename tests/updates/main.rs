@@ -1,4 +1,4 @@
-//! Task execution and automatic update policy.
+//! Automatic update policy and results.
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -9,4 +9,3 @@ mod hold;
 mod hooks;
 mod results;
 mod strategy;
-mod tasks;

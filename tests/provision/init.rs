@@ -101,13 +101,8 @@ fn founds_a_flake() {
 
     // The founded flake is one nxf works with.
     let founded = fx.with("NXF_FLAKE", &target);
+    let _api = common::api::start(&founded);
     founded.run(&["doctor"]).ok();
-    founded.bump(&["a"]);
-    founded.run(&["update"]).ok();
-    assert_eq!(
-        git(&target, &["log", "-1", "--format=%s"]),
-        "flake.lock: update a"
-    );
 }
 
 /// The module file enables automatic updates and shows every option of the
@@ -215,6 +210,7 @@ fn default_directory_and_relative_template() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(target.join("flake.lock").exists());
+    let _api = common::api::start(&fx);
     fx.run(&["doctor"]).ok();
 }
 

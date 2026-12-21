@@ -16,7 +16,7 @@ fn reads_tree_once() {
         .with("NXF_SYSTEM", system);
     fx.record_build(system);
     let git = common::spy(&fx, "git");
-    fx.run(&["doctor"]).ok();
+    diagnose(&fx).ok();
     let calls = common::calls(&git);
     let count = |part: &str| calls.iter().filter(|call| call.contains(part)).count();
     assert_eq!(count("rev-parse HEAD^{tree}"), 1, "{calls:?}");
@@ -27,7 +27,7 @@ fn reads_tree_once() {
 #[test]
 fn healthy() {
     let fx = fixture();
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     result.ok();
     for check in [
         "tools", "flake", "git", "lockfile", "writable", "identity", "changes", "config", "state",
@@ -43,7 +43,7 @@ fn healthy() {
     // Column headings and values line up without ANSI styling.
     assert!(
         result.stdout.starts_with(
-            "CHECK      STATE   MESSAGE\ntools      ok      nix, nh, git and dix are available\n"
+            "CHECK      STATE   MESSAGE\ntools      ok      nix, nh and git are available\n"
         ),
         "{}",
         result.stdout
@@ -62,7 +62,7 @@ fn running() {
     let system = &fake_systems().one;
     let fx = fixture().with("NXF_SYSTEM", system);
     fx.record_build(system);
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     assert_eq!(status_of(&result.stdout, "running"), Some("ok"));
     assert_contains(&result.stdout, "built from flake commit");
 }
@@ -73,7 +73,7 @@ fn missing_flake() {
     let fx = fixture();
     let dir = fx.dir.clone();
     let fx = fx.with("NXF_FLAKE", dir);
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     assert_ne!(result.code, 0);
     assert_eq!(status_of(&result.stdout, "flake"), Some("fail"));
     assert_eq!(status_of(&result.stdout, "git"), None);
@@ -90,7 +90,7 @@ fn not_a_repo() {
     std::fs::create_dir_all(&plain).unwrap();
     std::fs::copy(fx.checkout.join("flake.nix"), plain.join("flake.nix")).unwrap();
     let fx = fx.with("NXF_FLAKE", plain);
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     assert_ne!(result.code, 0);
     assert_eq!(status_of(&result.stdout, "git"), Some("fail"));
 }
@@ -100,7 +100,7 @@ fn not_a_repo() {
 fn uncommitted() {
     let fx = fixture();
     append(&fx.checkout.join("flake.nix"), "# dirty\n");
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     result.ok();
     assert_eq!(status_of(&result.stdout, "changes"), Some("warn"));
 }
@@ -111,12 +111,12 @@ fn uncommitted() {
 fn configuration() {
     let fx = fixture();
     let host = hostname();
-    let only = fx.run(&["doctor"]);
+    let only = diagnose(&fx);
     assert_eq!(status_of(&only.stdout, "config"), Some("ok"));
     assert_contains(&only.stdout, "the only configuration");
 
     configurations(&fx, &[(&host, ""), ("other", "")], "two configurations");
-    let ambiguous = fx.run(&["doctor"]);
+    let ambiguous = diagnose(&fx);
     assert_ne!(ambiguous.code, 0);
     assert_eq!(status_of(&ambiguous.stdout, "config"), Some("fail"));
     assert_contains(&ambiguous.stdout, "none is named default");
@@ -126,7 +126,7 @@ fn configuration() {
         &[(&host, ""), ("default", "")],
         "a default configuration",
     );
-    let named = fx.run(&["doctor"]);
+    let named = diagnose(&fx);
     named.ok();
     assert_contains(
         &named.stdout,
@@ -140,7 +140,7 @@ fn read_only() {
     use std::os::unix::fs::PermissionsExt;
     let fx = fixture();
     std::fs::set_permissions(&fx.checkout, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     assert_ne!(result.code, 0);
     assert_eq!(status_of(&result.stdout, "writable"), Some("fail"));
 }
@@ -162,7 +162,7 @@ fn linked_worktree() {
     );
     assert!(linked.join(".git").is_file());
     let fx = fx.with("NXF_FLAKE", &linked);
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     result.ok();
     assert_eq!(status_of(&result.stdout, "writable"), Some("ok"));
 }
@@ -172,7 +172,7 @@ fn linked_worktree() {
 fn record_destination() {
     use std::os::unix::fs::PermissionsExt;
     let mut fx = fixture();
-    let local = fx.run(&["doctor"]);
+    let local = diagnose(&fx);
     assert_contains(
         &local.stdout,
         &format!("build records go to {}", fx.systems().display()),
@@ -180,23 +180,28 @@ fn record_destination() {
     let shared = fx.updater.join("systems");
     assert!(!fx.updater.exists());
     std::fs::create_dir_all(&shared).unwrap();
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     assert_eq!(status_of(&result.stdout, "records"), Some("ok"));
     assert_contains(
         &result.stdout,
         &format!("build records go to {}", shared.display()),
     );
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     result.ok();
     assert_eq!(status_of(&result.stdout, "records"), Some("warn"));
     assert_contains(&result.stdout, "updater state permissions");
     assert_contains(&result.stdout, &fx.systems().display().to_string());
     assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0);
     fx.set("NXF_STATE", fx.updater.clone());
-    let result = fx.run(&["doctor"]);
+    let result = diagnose(&fx);
     result.ok();
     assert_eq!(status_of(&result.stdout, "records"), Some("warn"));
     assert_contains(&result.stdout, "build records cannot be saved");
     assert_lacks(&result.stdout, "fall back to");
+}
+
+fn diagnose(fx: &crate::common::Fixture) -> crate::common::Ran {
+    let _api = crate::common::api::start(fx);
+    fx.run(&["doctor"])
 }

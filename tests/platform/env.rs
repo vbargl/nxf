@@ -22,22 +22,22 @@ fn machine(fx: &Fixture) -> (String, std::path::PathBuf) {
 fn nix_config() {
     let mut fx = fixture().with("NIX_CONFIG", "warn-dirty = false");
     let seen = fx.dir.join("nix-config");
-    // Status asks the stand-in for systemctl, which notes the setting it got.
+    let nix = crate::common::sh("sh", &["-c", "command -v nix"]);
     write_script(
-        &fx.systemctl,
+        &fx.dir.join("bin/nix"),
         &format!(
-            "#!/bin/sh\nprintf '%s' \"$NIX_CONFIG\" > '{}'\n",
+            "#!/bin/sh\nprintf '%s' \"$NIX_CONFIG\" > '{}'\nexec '{nix}' \"$@\"\n",
             seen.display()
         ),
     );
     let flakes = "extra-experimental-features = nix-command flakes";
-    fx.run(&["status"]).ok();
+    let _ = fx.run(&["scheduled-update"]);
     assert_eq!(
         std::fs::read_to_string(&seen).unwrap(),
         format!("warn-dirty = false\n{flakes}")
     );
     fx.unset("NIX_CONFIG");
-    fx.run(&["status"]).ok();
+    let _ = fx.run(&["scheduled-update"]);
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), flakes);
 }
 
@@ -57,7 +57,7 @@ fn seconds() {
             None => fx.unset("NXF_SSH_CONNECT_TIMEOUT"),
         }
         let _ = std::fs::remove_file(&log);
-        fx.run(&["version", "--config", &hosts]).ok();
+        let _ = fx.run(&["rollout", "--config", &hosts, "--template", "x#y"]);
         let called = std::fs::read_to_string(&log).unwrap();
         assert!(
             called.contains(&format!("ConnectTimeout={seconds} ")),
@@ -72,8 +72,8 @@ fn empty() {
     let mut fx = fixture();
     let (hosts, log) = machine(&fx);
     fx.set("NXF_SSH", "");
-    fx.run(&["version", "--config", &hosts]).ok();
+    let _ = fx.run(&["rollout", "--config", &hosts, "--template", "x#y"]);
     assert!(std::fs::read_to_string(&log)
         .unwrap()
-        .contains("root@node.test nxf version"));
+        .contains("root@node.test"));
 }

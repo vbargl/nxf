@@ -1,6 +1,2 @@
-//! Local socket and remote mTLS transports.
-
-pub mod forward;
+//! Machine API over mutual TLS.
 pub mod rpc;
-pub mod serve;
-pub mod socket;

@@ -9,23 +9,24 @@ use crate::platform::state::Tree;
 use crate::platform::{env, flake, git, nixos, state};
 use crate::terminal::output;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Level {
     Ok,
     Warn,
     Fail,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Check {
     pub level: Level,
-    pub name: &'static str,
+    pub name: String,
     pub message: String,
 }
 
 pub fn check(level: Level, name: &'static str, message: String) -> Check {
     Check {
         level,
-        name,
+        name: name.into(),
         message,
     }
 }
@@ -46,7 +47,7 @@ fn user() -> String {
 }
 
 pub fn tools() -> Check {
-    let missing: Vec<&str> = ["nix", "nh", "git", "dix"]
+    let missing: Vec<&str> = ["nix", "nh", "git"]
         .into_iter()
         .filter(|tool| !on_path(tool))
         .collect();
@@ -54,7 +55,7 @@ pub fn tools() -> Check {
         check(
             Level::Ok,
             "tools",
-            "nix, nh, git and dix are available".to_string(),
+            "nix, nh and git are available".to_string(),
         )
     } else {
         check(
@@ -247,14 +248,14 @@ fn running(checkout: Option<(&Path, Option<&Tree>)>) -> Check {
         None => check(
             Level::Warn,
             "running",
-            "not built by nxf or the updater, so status cannot name its commit; run 'nxf switch' once"
+            "no matching build record for the running system. Check the confirmed revision before upgrading"
                 .to_string(),
         ),
     }
 }
 
 /// Runs all checks; a failure makes the doctor exit non-zero.
-fn checks() -> Vec<Check> {
+pub(crate) fn checks() -> Vec<Check> {
     let location = flake::location();
     let (checkout, tree) = examined(&location);
     let passed = checkout.iter().all(|result| result.level != Level::Fail);
@@ -278,7 +279,7 @@ pub fn print(results: &[Check]) {
                 Level::Warn => "warn",
                 Level::Fail => "failed",
             };
-            [result.name, state, result.message.as_str()]
+            [result.name.as_str(), state, result.message.as_str()]
         })
         .collect();
     output::table(["CHECK", "STATE", "MESSAGE"], &rows);
@@ -312,8 +313,7 @@ pub fn verdict(results: &[Check]) -> Result<String, String> {
     }
 }
 
-pub fn report() -> Result<(), String> {
-    let results = checks();
+pub fn report(results: Vec<Check>) -> Result<(), String> {
     print(&results);
     output::success(&verdict(&results)?);
     Ok(())

@@ -7,8 +7,8 @@
 {
   # Directory of the machine flake: a local Git repository with a
   # `flake.lock` and one configuration under `nixosConfigurations`. The
-  # user `nxf` owns this private directory. Members of the group `nxf`
-  # use the local socket to manage the machine.
+  # user `nxf` owns this private directory. Operators manage it
+  # through the machine API with a client certificate.
   # services.nxf.flake = "/etc/nixos";
 
   services.nxf.autoUpdate = {

@@ -3,7 +3,6 @@
   rustPlatform,
   makeWrapper,
   coreutils,
-  dix,
   git,
   gnutar,
   nh,
@@ -46,7 +45,6 @@ rustPlatform.buildRustPackage {
     wrapProgram $out/bin/nxf --suffix PATH : ${
       lib.makeBinPath [
         coreutils
-        dix
         git
         gnutar
         nh

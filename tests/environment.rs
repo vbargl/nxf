@@ -145,26 +145,6 @@ fn state_dir() {
     assert_eq!(state::dir(), Path::new("/var/lib/nxf"));
 }
 
-/// A checkout the group may write makes what nxf creates writable by the
-/// group; one only its owner may write leaves the umask alone.
-#[test]
-fn shared() {
-    use std::os::unix::fs::PermissionsExt;
-    let _guard = environment(&[]);
-    let private = temp_dir("private");
-    let group = temp_dir("group");
-    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::set_permissions(&group, std::fs::Permissions::from_mode(0o2775)).unwrap();
-    let before = unsafe { libc::umask(0o022) };
-    assert!(!state::share_with_group(&private));
-    assert_eq!(unsafe { libc::umask(0o022) }, 0o022);
-    assert!(!state::share_with_group(&private.join("missing")));
-    assert!(state::share_with_group(&group));
-    assert_eq!(unsafe { libc::umask(before) }, 0o002);
-    std::fs::remove_dir_all(private).unwrap();
-    std::fs::remove_dir_all(group).unwrap();
-}
-
 /// Remembered systems come back by tree; dangling records are skipped.
 #[test]
 fn remember() {
@@ -257,7 +237,6 @@ fn state_paths() {
         ("NXF_UPDATER_STATE", "/updater"),
     ]);
     assert_eq!(state::result_link(), Path::new("/user/state/result"));
-    assert_eq!(state::read_marker(), Path::new("/user/state/update-read"));
     assert_eq!(state::hold_file(), Path::new("/updater/hold.json"));
 }
 

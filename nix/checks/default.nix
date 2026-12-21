@@ -15,7 +15,6 @@ in
     package = packages.provision;
   };
   shared-records = import ./shared-records.nix { inherit self pkgs; };
-  task-socket = import ./task-socket.nix { inherit self pkgs; };
   management = import ./management.nix { inherit self pkgs; };
   init-module =
     pkgs.runCommand "nxf-init-module-check" { }

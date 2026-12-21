@@ -1,17 +1,12 @@
 //! Tests for src/updates/health.rs: health checks after an automatic switch, end to end.
 
 use crate::common;
-use crate::common::{
-    assert_contains, fake_systems, fixture, outcomes, pair, saved, write_script, Fixture,
-};
-use serde_json::Value;
+use crate::common::{assert_contains, fake_systems, outcomes, pair, saved, write_script, Fixture};
 
 /// A fixture that runs one system and builds another, with quick health rounds.
 fn switching() -> Fixture {
-    let systems = fake_systems();
-    let mut fx = fixture()
-        .with("NXF_SYSTEM", &systems.one)
-        .with("NXF_TEST_BUILD", &systems.two);
+    let mut fx = common::machine();
+    fx.bump(&["a"]);
     let checks = fx.dir.join("health.d");
     std::fs::create_dir_all(&checks).unwrap();
     fx.set("NXF_HEALTH_DIR", checks);
@@ -53,10 +48,10 @@ fn results(fx: &Fixture) -> Vec<(String, String, Vec<String>)> {
 fn no_checks() {
     let fx = switching();
     std::fs::write(fx.dir.join("health.d/README"), "not executable").unwrap();
-    fx.run(&["auto-update"]).ok();
+    fx.run(&["scheduled-update"]).ok();
     assert_eq!(
         outcomes(&saved(&fx)),
-        [pair("update", "unchanged"), pair("switch", "done")]
+        [pair("update", "done"), pair("switch", "done")]
     );
 }
 
@@ -66,12 +61,12 @@ fn healthy() {
     let fx = switching();
     check(&fx, "10-units", "exit 0");
     check(&fx, "20-node", "exit 0");
-    fx.run(&["auto-update"]).ok();
-    assert_eq!(fx.nh_actions(), ["build", "switch"]);
+    fx.run(&["scheduled-update"]).ok();
+    assert_eq!(fx.nh_actions(), ["build", "test", "boot"]);
     assert_eq!(
         outcomes(&saved(&fx)),
         [
-            pair("update", "unchanged"),
+            pair("update", "done"),
             pair("switch", "done"),
             pair("health", "done")
         ]
@@ -92,7 +87,7 @@ fn passes_later() {
             counter.display()
         ),
     );
-    fx.run(&["auto-update"]).ok();
+    fx.run(&["scheduled-update"]).ok();
     assert_eq!(
         std::fs::read_to_string(&counter).unwrap().lines().count(),
         3
@@ -104,66 +99,21 @@ fn passes_later() {
 /// the revision is not tried again until a newer one comes.
 #[test]
 fn unhealthy_returns_and_marks() {
-    let systems = fake_systems();
     let fx = switching();
-    check(&fx, "10-units", "exit 0");
-    check(
-        &fx,
-        "20-k3s",
-        "echo 'starting'; echo 'k3s is not running' >&2; exit 1",
-    );
-    let failed = fx.run(&["auto-update"]);
-    assert_eq!(failed.code, 1);
-    let calls = fx.nh_calls();
-    assert_eq!(fx.nh_actions(), ["build", "switch", "switch"]);
-    assert_contains(&calls[1], &format!("os switch {} ", systems.two.display()));
-    assert_contains(&calls[2], &format!("os switch {} ", systems.one.display()));
-    let health = &results(&fx)[2];
-    assert_eq!((health.0.as_str(), health.1.as_str()), ("health", "failed"));
-    assert_eq!(health.2[0], "20-k3s: k3s is not running");
-    assert_eq!(
-        health.2[1],
-        format!("Returned to {}.", systems.one.display())
-    );
-    assert_eq!(health.2.len(), 2);
-    assert_eq!(
-        std::fs::read_to_string(fx.updater.join("bad").join(fx.tree()))
-            .unwrap()
-            .trim(),
-        "20-k3s: k3s is not running"
-    );
-
-    let status = fx.run(&["status"]);
-    assert_contains(&status.stdout, "failed its health check");
-    assert_contains(&status.stdout, "✗ health    20-k3s: k3s is not running");
-    let json: Value = serde_json::from_str(&fx.run(&["status", "--json"]).stdout).unwrap();
-    assert_eq!(json["bad"], "20-k3s: k3s is not running");
-
-    // The same revision is left alone, and the run does not fail again.
-    let again = fx.run(&["auto-update"]);
-    again.ok();
-    assert_eq!(fx.nh_calls().len(), 3);
-    let skipped = &results(&fx)[1];
-    assert_eq!(
-        (skipped.0.as_str(), skipped.1.as_str()),
-        ("switch", "skipped")
-    );
-    assert_contains(&skipped.2[0], "waiting for a newer one");
-
-    // A newer revision is tried, and passes once the check does.
-    check(&fx, "20-k3s", "exit 0");
+    let before = fx.head();
+    check(&fx, "broken", "echo unhealthy; exit 1");
+    assert_eq!(fx.run(&["scheduled-update"]).code, 1);
+    assert_eq!(fx.head(), before);
+    assert_eq!(fx.nh_actions(), ["build", "test", "test"]);
+    assert_eq!(results(&fx)[2].1, "failed");
+    assert_contains(&results(&fx)[2].2[0], "unhealthy");
+    fx.run(&["scheduled-update"]).ok();
+    assert_eq!(fx.nh_actions().len(), 3);
+    assert_eq!(results(&fx)[0].1, "skipped");
     fx.bump(&["a"]);
-    fx.run(&["auto-update"]).ok();
-    assert_eq!(
-        outcomes(&saved(&fx)),
-        [
-            pair("update", "done"),
-            pair("switch", "done"),
-            pair("health", "done")
-        ]
-    );
-    let json: Value = serde_json::from_str(&fx.run(&["status", "--json"]).stdout).unwrap();
-    assert_eq!(json["bad"], Value::Null);
+    check(&fx, "broken", "exit 0");
+    fx.run(&["scheduled-update"]).ok();
+    assert_ne!(fx.head(), before);
 }
 
 /// A check that hangs is stopped when the time runs out.
@@ -173,7 +123,7 @@ fn hanging_check() {
     settings(&fx, 1);
     check(&fx, "hangs", "exec sleep 60");
     let started = std::time::Instant::now();
-    assert_eq!(fx.run(&["auto-update"]).code, 1);
+    assert_eq!(fx.run(&["scheduled-update"]).code, 1);
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
     assert_contains(&results(&fx)[2].2[0], "hangs: timed out");
 }
@@ -188,36 +138,31 @@ fn times_of_the_new_configuration() {
     settings(&fx, 1);
     check(&fx, "fails", "exit 1");
     let started = std::time::Instant::now();
-    assert_eq!(fx.run(&["auto-update"]).code, 1);
+    assert_eq!(fx.run(&["scheduled-update"]).code, 1);
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
-    assert_eq!(fx.nh_actions(), ["build", "switch", "switch"]);
+    assert_eq!(fx.nh_actions(), ["build", "test", "test"]);
 }
 
-/// A failed switch is not followed by a health check or a return.
 #[test]
-fn failed_switch() {
-    let fx = switching().with("NXF_TEST_NH_FAIL_ACTION", "switch");
+fn failed_activation() {
+    let fx = switching().with("NXF_TEST_NH_FAIL_ACTION", "test");
     check(
         &fx,
         "never-run",
         &format!("touch '{}'", fx.dir.join("ran").display()),
     );
-    assert_eq!(fx.run(&["auto-update"]).code, 1);
-    assert_eq!(fx.nh_actions(), ["build", "switch"]);
+    assert_eq!(fx.run(&["scheduled-update"]).code, 1);
     assert!(!fx.dir.join("ran").exists());
-    assert_eq!(
-        outcomes(&saved(&fx)),
-        [pair("update", "unchanged"), pair("switch", "failed")]
-    );
+    assert!(!fx.nh_actions().contains(&"boot".to_string()));
 }
 
-/// Switching by hand runs no health check.
 #[test]
-fn manual_switch() {
+fn manual_upgrade() {
     let fx = switching();
-    check(&fx, "fails", "exit 1");
-    fx.run(&["switch"]).ok();
-    assert_eq!(fx.nh_actions(), ["build", "switch"]);
+    check(&fx, "broken", "exit 1");
+    let _api = common::api::start(&fx);
+    fx.run(&["upgrade"]).ok();
+    assert_eq!(fx.nh_actions(), ["build", "test", "boot"]);
 }
 
 /// An unhealthy system is replaced by the previous one also when its
@@ -231,18 +176,15 @@ fn unmarked_still_returns() {
     // A file where the directory of the marks belongs: no mark can be written.
     std::fs::create_dir_all(&fx.updater).unwrap();
     std::fs::write(fx.updater.join("bad"), "").unwrap();
-    assert_eq!(fx.run(&["auto-update"]).code, 1);
+    assert_eq!(fx.run(&["scheduled-update"]).code, 1);
     let calls = fx.nh_calls();
-    assert_eq!(fx.nh_actions(), ["build", "switch", "switch"]);
-    assert_contains(&calls[2], &format!("os switch {} ", systems.one.display()));
+    assert_eq!(fx.nh_actions(), ["build", "test", "test"]);
+    assert_contains(&calls[2], &format!("os test {} ", systems.one.display()));
     let health = &results(&fx)[2];
     assert_eq!((health.0.as_str(), health.1.as_str()), ("health", "failed"));
     assert_eq!(health.2[0], "20-k3s: k3s is not running");
     assert_contains(&health.2[1], "cannot write ");
-    assert_eq!(
-        health.2[2],
-        format!("Returned to {}.", systems.one.display())
-    );
+    assert_eq!(health.2[2], "Returned to the previous system.");
 }
 
 /// A check that fails with the words "timed out" of its own has failed. It
@@ -267,7 +209,7 @@ fn own_words_are_not_the_deadline() {
         "20-node",
         &format!("[ \"$(wc -l < '{}')\" -ge 2 ]", rounds.display()),
     );
-    assert_eq!(fx.run(&["auto-update"]).code, 1);
-    assert_eq!(fx.nh_actions(), ["build", "switch", "switch"]);
+    assert_eq!(fx.run(&["scheduled-update"]).code, 1);
+    assert_eq!(fx.nh_actions(), ["build", "test", "test"]);
     assert_contains(&results(&fx)[2].2[0], "10-probe: timed out");
 }

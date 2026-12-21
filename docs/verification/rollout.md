@@ -1,6 +1,6 @@
 # Manual rollout checks
 
-These records describe specific builds and environments. Follow the links to the current acceptance scenarios for each command.
+These historical runs used SSH. Current fleet upgrades use mTLS. The SSH upgrade results below do not verify the current API.
 
 ## Installation
 

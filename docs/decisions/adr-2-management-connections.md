@@ -9,3 +9,15 @@
 - **Combined.** The same PC accepts direct clients while connected to a management endpoint. Both paths require authenticated, authorized access.
 
 Connection direction is independent of [the machine’s flake](adr-1-machine-flakes.md). The source of desired configuration and the handling of concurrent changes remain separate design questions.
+
+## Local client access
+
+**Accepted.** All operator commands that manage an installed machine use its
+gRPC API with mutual TLS, even on loopback. The server requires a client
+certificate and enforces the same roles for every connection. Missing
+credentials or an unavailable API stop the operation. The CLI has no direct
+checkout or Unix socket fallback.
+
+The service can run scheduled updates and recover a trial independently.
+Its private systemd worker socket keeps transactions alive during an API
+restart. SSH bootstraps machines before the service exists.

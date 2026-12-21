@@ -14,10 +14,6 @@ let
   # The user has no home. Nix needs a place for the clones of Git inputs and
   # for what it remembers between runs; all of it can be deleted at any time.
   cache = "/var/cache/nxf";
-  # The socket of the tasks. Whoever is in the group may connect to it, and
-  # what is behind it runs as the user nxf.
-  socket = "/run/nxf/nxf.sock";
-
   # The identity of the lockfile commits first: the name nxf and an address of
   # the machine that nobody receives mail at, as the commits stay on the
   # machine. The machine's own settings come after it and so override it.
@@ -45,7 +41,7 @@ let
     ) auto.git.config
   );
 
-  # Only the user nxf has sudo, for the switch; the group only reaches the socket.
+  # Only the user nxf has sudo, for the switch.
   sudoRules = [
     {
       users = [ group ];
@@ -68,9 +64,7 @@ let
     )
   );
 
-  # What every run as the user nxf has: the unit of the timer and the unit of
-  # each connection of the socket. A task is the same whoever asked for it
-  # because it runs here and takes nothing from the one who asked.
+  # The API worker and timer run with the same tools and credentials.
   runPath = [
     cfg.package
     config.nix.package
@@ -85,9 +79,8 @@ let
     HOME = cache;
     XDG_CACHE_HOME = cache;
     NXF_FLAKE = cfg.flake;
-    # Build records every member's `nxf status` can read.
+    # Private service state used to resolve running revisions.
     NXF_STATE = "/var/lib/nxf";
-    NXF_MANAGED = if cfg.managed then "1" else "0";
     NXF_HOOK_TIMEOUT = toString auto.hooks.timeout;
     # Unattended: never ask, never hang.
     GIT_TERMINAL_PROMPT = "0";
@@ -139,13 +132,11 @@ in
       self
       lib
       pkgs
-      cfg
       ;
   };
 
   config = lib.mkMerge [
-    (lib.mkIf cfg.managed { services.nxf.enable = true; })
-    (lib.mkIf cfg.api.enable (import ./api.nix (runtime // { inherit group; })))
+    (lib.mkIf (cfg.enable || auto.enable) (import ./api.nix (runtime // { inherit group; })))
     (lib.mkIf (cfg.enable || auto.enable) {
       systemd.services.nxf-recover = {
         description = "Recover interrupted nxf changes and expire trials";
@@ -177,16 +168,9 @@ in
       environment.systemPackages = [ cfg.package ];
       environment.variables.NXF_FLAKE = cfg.flake;
 
-      # Membership grants access to the socket.
       users.groups.${group} = { };
 
-      # Every task runs as this user, not as root and not as the one who asked
-      # for it: by the timer, and by hand through the socket. It is the owner
-      # of the process and no person: it has no home, and what it needs to
-      # reach private inputs is given to it by path. Only the switch is
-      # elevated, with sudo, and that needs no password: nh calls sudo for it,
-      # and an unattended run cannot answer. The group has no sudo: it reaches
-      # the user nxf only through the socket.
+      # Only the service account owns the flake and private state.
       users.users.${group} = {
         isSystemUser = true;
         inherit group;
@@ -201,39 +185,6 @@ in
           message = "services.nxf needs sudo: the user ${group} switches the system with it. Set security.sudo.enable or security.sudo-rs.enable to true.";
         }
       ];
-
-      # A task that a person starts is run by this unit, once for each
-      # connection, with the connection as its input and output. nxf finds the
-      # socket at this place, with no variable.
-      systemd.sockets.nxf = {
-        description = "Manage the local machine through nxf";
-        wantedBy = [ "sockets.target" ];
-        listenStreams = [ socket ];
-        socketConfig = {
-          Accept = true;
-          SocketMode = "0660";
-          SocketUser = "root";
-          SocketGroup = group;
-          MaxConnections = 8;
-        };
-      };
-      systemd.services."nxf@" = {
-        description = "Run an nxf request as the user ${group}";
-        wants = [ "nxf-permissions.service" ];
-        after = [ "nxf-permissions.service" ];
-        # The switch a task performs must not stop or restart it.
-        restartIfChanged = false;
-        stopIfChanged = false;
-        unitConfig.X-StopOnRemoval = false;
-        path = runPath;
-        environment = runEnvironment;
-        serviceConfig = runService // {
-          StandardInput = "socket";
-          StandardOutput = "socket";
-          StandardError = "journal";
-          ExecStart = "${lib.getExe cfg.package} serve";
-        };
-      };
 
       # Root can inspect the repository owned by nxf.
       programs.git.enable = lib.mkDefault true;
@@ -289,11 +240,9 @@ in
           # Five digits also clear the old setgid bit on directories.
           chmod 00700 "$flake"
           chown ${group}:${group} "$flake"
-          ${lib.optionalString cfg.managed ''
             # Atomic replacement needs write access to the parent, including legacy directories.
             ${pkgs.findutils}/bin/find "$flake" -xdev -mindepth 1 -name .git -prune -o \
               -type d -exec chown --no-dereference ${group}:${group} {} + -exec chmod u+rwx {} +
-          ''}
           reject_link "$flake/flake.lock"
           if [ -e "$flake/flake.lock" ]; then
             chown ${group}:${group} "$flake/flake.lock"

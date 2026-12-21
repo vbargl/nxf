@@ -6,6 +6,11 @@ service Machine {
   rpc Read(ReadRequest) returns (Reply);
   rpc Edit(EditRequest) returns (Reply);
   rpc Upgrade(UpgradeRequest) returns (Reply);
+  rpc FleetUpgrade(FleetUpgradeRequest) returns (Reply);
+  rpc Hold(HoldRequest) returns (Reply);
+  rpc Release(Empty) returns (Reply);
+  rpc Doctor(Empty) returns (Reply);
+  rpc AutoUpdate(Empty) returns (Reply);
   rpc Rollback(RollbackRequest) returns (Reply);
 }
 
@@ -28,5 +33,8 @@ message UpgradeRequest {
   optional uint64 timeout = 1;
   repeated string inputs = 2;
 }
+message Empty {}
+message FleetUpgradeRequest { repeated string inputs = 1; }
+message HoldRequest { string reason = 1; optional uint64 until = 2; }
 message RollbackRequest {}
 message Reply { bytes json = 1; }

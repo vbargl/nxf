@@ -5,81 +5,20 @@ change them here first.
 
 ## Scope
 
-The managed API follows [ADR-1](docs/decisions/adr-1-machine-flakes.md)
-through [ADR-7](docs/decisions/adr-7-management-trust.md). These decisions
-take precedence over the standalone CLI conventions below. Use direct
-mutual TLS, typed operations and per-request authorization. Keep editor
-and credentials on the client. Serialize mutations on the machine, stage
-before activation, retain recovery state and never accept client commands
-or paths to execute. The service may run a fixed local worker per request.
-Remote status uses mTLS. SSH remains available for other fleet commands and installers.
+nxf manages independent NixOS machine flakes. Keep deployment-specific policy
+in the machine's modules. Follow [ADR-1](docs/decisions/adr-1-machine-flakes.md)
+through [ADR-7](docs/decisions/adr-7-management-trust.md).
 
-- nxf needs no changes to the machine flake: no wrapper around its
-  configurations, no extra outputs, no evaluation-time hooks.
-- nxf has no dependency on any particular configuration repository. The
-  package and the NixOS module in this flake are all a machine needs.
-- Reuse data that already exists instead of generating more: the lockfile in
-  Git history for input revisions, nh for builds and dix for package diffs.
-- nxf finds its flake like nh: `NXF_FLAKE`, defaulting to `/etc/nixos`. It
-  needs no registry entry.
-- `nxf status` and `nxf doctor` build nothing, and status evaluates nothing.
-- Never leave the checkout with uncommitted changes of nxf's own: `update`
-  commits the lockfile only after it built, and restores it otherwise.
-- A failed update never changes the running system.
-- The machine is never restarted by nxf, except by an installation:
-  `nxf install --reboot` restarts into the new system, and `rollout`
-  restarts each machine it installs, into the installer when the machine
-  runs another system, and into the new system.
-- nxf is a general tool. It requires a local Git flake with a `flake.lock`
-  and one configuration under `nixosConfigurations`, and nothing else: no particular
-  files, identities, presets or cluster. What is specific to one environment
-  enters through general interfaces only: the options of the module, the
-  health checks, and a template given by reference.
-- Named contexts select one mTLS target on the client. The SSH commands
-  `hold`, `release`, `version` and `doctor` take `--config`; tasks never do.
-  `rollout` changes the system across multiple machines. `hold`
-  and `release` with `--config` write only the hold of each machine. Without
-  `--upgrade` rollout changes only the machines that nxf does not manage:
-  it must stay repeatable,
-  and it must ask before it erases a disk. With `--upgrade` it runs the task
-  `upgrade` on each machine, the first alone and then in waves of `--batch`,
-  and a failure starts no further wave. No other task runs on a set of
-  machines. The hosts file stays a list of SSH destinations: nxf reads
-  `hosts.<name>.ssh` and must keep ignoring everything else.
-- `nxf init` does not edit the files of a template. It adds `nxf.nix` and
-  reports whether the configuration imports the module.
-- Health checks and the two hooks come from the configuration. nxf ships
-  none and knows nothing about what they do: no URLs, protocols or services
-  of its own.
-- There are two hooks and no more: the check hook before an automatic update
-  and the failure hook after a failed one, each one script. The check hook
-  can only skip the automatic run, and the failure hook can only fail as a
-  result of its own. Neither changes what the tasks do, and tasks run by hand
-  use neither.
-- `nxf status` is the only way nxf brings results to people: no notification
-  services, queues or channels. The failure hook is the configuration's, and
-  what it tells to whom is not nxf's.
+## Management boundary
 
-## Local management boundary
-
-- On a managed machine the service account owns the checkout, updater state,
-  build records and cache. Keep their directories private (0700) and the
-  service umask at 0077. The group gets the Unix socket (root:nxf 0660).
-  Prepare permissions before serving requests or running automatic updates.
-  Migration must preserve unrelated files and secrets and leave symlink
-  targets alone.
-- Share command classification between the CLI and server. The server
-  accepts tasks and local `status`, `doctor`, `version --system`, `hold`
-  and `release` in legacy mode. Only managed sockets accept the internal
-  machine request and route upgrades through the transaction engine.
-  Parse arguments before spawning. Reject fleet orchestration requests
-  including every form of `--config`. Keep help and dry runs client-side.
-- Use the service environment and the kernel's peer UID for per-user unread
-  summaries. Never retry a failed socket request locally. Standalone use
-  grants no extra filesystem permissions.
-- Keep these commands available during a task. Tasks and automatic updates
-  still exclude one another. Verify access, migration and the automatic
-  service in a NixOS VM with mock nh.
+- Every operator request uses a named mTLS context, including loopback.
+  Enforce roles for every RPC. Keep credentials and the editor on the client.
+- The service owns the private checkout, state and worker socket. Serialize
+  changes on the machine and keep recovery independent of the listener.
+- Reserve SSH for initial installation. Fleet upgrades use a dedicated RPC
+  so a pending trial cannot be confirmed by automation.
+- Keep installations repeatable and ask before erasing disks. Only an
+  installation may reboot the machine.
 
 ## Layout
 
@@ -88,7 +27,7 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 | `flake.nix`, [nix/default.nix](nix/default.nix) | Flake inputs and public outputs |
 | [nix/packages/](nix/packages/) | The wrapped Rust executable, installer provisioning tool and generated init module |
 | [nix/lib/](nix/lib/) | Machine flake helpers for NixOS and runtime secret references |
-| [nix/modules/nxf/](nix/modules/nxf/) | Service options, local socket, mTLS API, permissions and automatic updates |
+| [nix/modules/nxf/](nix/modules/nxf/) | Service options, private worker, mTLS API, permissions and automatic updates |
 | [nix/templates/](nix/templates/) | Generator and committed `nxf.nix` included in the executable by `nxf init` |
 | [nix/checks/](nix/checks/) | Flake checks and NixOS VM tests |
 | `src/main.rs`, `src/lib.rs` | Executable entry point and Rust module tree |
@@ -97,8 +36,8 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
 | [src/platform/](src/platform/) | Git, NixOS, lockfiles, environment, processes, state and time |
 | [src/provision/](src/provision/) | Machine initialization, installation, SSH hosts and rollout |
 | [src/terminal/](src/terminal/) | Text, progress and terminal output |
-| [src/transport/](src/transport/) | Local socket, terminal forwarding and mTLS RPC |
-| [src/updates/](src/updates/) | Task execution, automatic updates, policies, hooks, health and results |
+| [src/transport/](src/transport/) | Machine API and mTLS transport |
+| [src/updates/](src/updates/) | Automatic updates, policies, hooks, health and results |
 | `proto/machine.proto`, `build.rs` | Wire protocol and code generation |
 | [tests/](tests/) | Integration tests grouped like `src/`, with shared fixtures in `common/` |
 | [docs/decisions/](docs/decisions/), [feature guide](docs/features/README.md) | Architecture decisions, behavior and acceptance scenarios |
@@ -117,25 +56,15 @@ Remote status uses mTLS. SSH remains available for other fleet commands and inst
   evaluates its configuration once, and a command reads the history of Git
   only to show it.
 - Every variable of the environment that nxf reads is named in `env.rs` and read through it.
-  Every child process is started through `process.rs`, and every call of ssh
-  is made through `ssh.rs`. Only `rollout::upload`, which pipes the output of
-  `tar` into `ssh`, and `serve::start`, which gives its task a terminal and a
-  process group of its own, start their processes themselves. A new variable, command or
-  program is one edit there, and not a copy of what another module does.
+  Keep process execution in `process.rs` and installer SSH calls in `ssh.rs`.
 - A failure of a program has the shape `<program> exited with status N.` with
   the last eight lines the program said beneath it; an outcome prints those
   lines first and the exit line after them. A failure of a step of the remote
   installation names the step and not a program: it has the shape
   `<step> failed`, with the last lines beneath.
-- nxf calls the `git`, `nix`, `nh` and `dix` programs. It does not link their
+- nxf calls the `git`, `nix` and `nh` programs. It does not link their
   libraries, so hooks, identities and configuration behave as on the command
-  line. It also calls `ssh` for every command with `--config` and for
-  rollout, `ssh-keygen` for install and rollout, `tar` for rollout, `cp` for
-  init and install, `date` for the times of a hold, and `systemctl` for
-  status and `install --reboot`. The package brings these ten programs: `cp`
-  and `date` as coreutils, `systemctl` as systemd. `nixos-install`,
-  `nixos-generate-config` and `nixos-version` are the machine's own, and so
-  is the `sudo` that nh calls.
+  line. The installer uses OpenSSH, tar and the NixOS installation tools.
 
 ## Feature descriptions
 
@@ -157,38 +86,13 @@ Start with the [feature guide](docs/features/README.md) and link new briefs ther
   seen. Keep detailed [rollout records](docs/verification/rollout.md) separate
   and link them from the relevant brief.
 
-## Commands and tasks
+## Commands and RPCs
 
-- `config`, `status`, `doctor`, `version`, `init`, `install`, `rollout`, `hold`,
-  `release`, `auto-update` and the hidden `serve` are commands: the variants of `Cmd` in
-  `src/client/cli.rs`, which clap lists with `help`. A new command is a variant, an
-  arm of `run_command` and a decision about checkout and socket access.
-  A command is recognised only as the first word, so `nxf test status`
-  is an unknown task. A command refuses a word it does not take: `nxf version update`
-  fails instead of ignoring `update`. Status accepts input names through
-  `--inputs`. Context selection and credentials stay on the client.
-- Everything else is a list of tasks. Unknown words are an error and nothing
-  runs.
-- Tasks are the entries of `TASKS` in `src/updates/tasks.rs` and run in that order,
-  each at most once. Place a new task where it belongs in the order. An entry
-  holds what the task is, does and says, so a new task is one entry. No code
-  matches on the name of a task, except `auto-update`, which decides which
-  comes next, and the readers of results, which use `tasks::UPDATE` and
-  `tasks::SWITCH`.
-- A set of tasks given one name is an entry of `SHORTCUTS`, not a task calling
-  other tasks: that keeps each task in its own place of the order.
-- Scripts get results from `--json`, never from terminal output, and so do
-  the programs of nxf that run each other: `rollout` reads `install --json`,
-  and SSH commands with `--config` read `--json` of the machines. A word of a
-  result is a value of an enum. The shapes that `src/updates/results.rs` owns, which
-  are the outcomes of tasks, a refusal, the machines of a rollout and an
-  installation, have one writer there, and one reader there where a program
-  of nxf reads them. The document of `status --json` is written by `src/client/status.rs`, and
-  `rollout.rs` reads the fields it needs from it. Every task reports through
-  `--json` without code of its own; keep it that way.
-- `auto-update` decides which task comes next from the task results, and
-  verifies the switch it made: the health checks, the mark of a bad
-  revision and the return to the previous system. Everything else is a task.
+Define commands in `src/client/cli.rs` and typed machine operations in
+`proto/machine.proto`. Resolve targets on the client. Validate the RPC and
+authorize it in `src/transport/rpc.rs` before dispatch. The service accepts
+fixed operations only. The systemd timer and recovery worker are internal
+entry points. Cover authorization and transaction behavior in tests.
 
 ## Output
 
@@ -254,7 +158,7 @@ Start with the [feature guide](docs/features/README.md) and link new briefs ther
   | `NXF_SYSTEM` | The running system, `/run/current-system` |
   | `NXF_BOOTED` | The booted system, `/run/booted-system` |
   | `NXF_UPDATER_STATE` | The updater's state, `/var/lib/nxf` |
-  | `NXF_SYSTEMCTL` | The `systemctl` that status asks about the update service and that `install --reboot` runs |
+  | `NXF_SYSTEMCTL` | The `systemctl` used for trial recovery checks and `install --reboot` |
   | `NXF_HEALTH_DIR` | The directory of the health checks, `/etc/nxf/health.d`; `health.conf` is read beside it |
   | `NXF_HOOKS_DIR` | The directory of the two hooks, `/etc/nxf/hooks` |
   | `NXF_SSH` | The `ssh` program |
@@ -269,20 +173,14 @@ Start with the [feature guide](docs/features/README.md) and link new briefs ther
   | --- | --- | --- |
   | `NXF_FLAKE` | `/etc/nixos` | The checkout of the machine flake |
   | `NXF_STATE` | `$XDG_STATE_HOME/nxf`, then `~/.local/state/nxf` | The per-user state |
-  | `NXF_SOCKET` | `/run/nxf/nxf.sock` when it exists | The management socket. Set it to empty for standalone use. |
   | `NXF_HOOK_TIMEOUT` | 60 | Seconds each hook has to end; the module sets it from `hooks.timeout` |
   | `NXF_SSH_CONNECT_TIMEOUT` | 10 | Seconds ssh has to connect to a machine |
-  | `NXF_SSH_TIMEOUT` | 120 | Seconds a machine has to answer a command with `--config` |
+  | `NXF_SSH_TIMEOUT` | 120 | SSH timeout for installation |
   | `NXF_UPGRADE_TIMEOUT` | 10800 | Seconds a machine has for `rollout --upgrade` |
   | `NXF_ROLLOUT_WAIT` | 600 | Seconds rollout waits for the installer, and then for the installed system, to answer |
 
   nxf sets `NXF_RESULTS` for the failure hook and does not read it.
-- Tests of live progress hold the mock nh back and assert that the output is
-  there before it is released. Tests of in-place updates run in a
-  pseudo-terminal and assert the final screen.
-- When trying nxf by hand, use `--dry-run` or the mock nh. Never run a real
-  `build`, `test`, `boot`, `switch`, `upgrade` or `auto-update` to check a
-  change.
+- Use the disposable mTLS fixtures and a mock nh for activation tests. Keep live machines out of the test suite.
 
 ## Done
 

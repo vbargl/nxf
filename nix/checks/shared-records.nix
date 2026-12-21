@@ -1,12 +1,5 @@
-# Migrate a shared checkout and verify private build records and GC roots.
+# Only the service account owns the checkout, state and records.
 { self, pkgs }:
-let
-  system = pkgs.runCommand "nxf-test-system" { } "mkdir $out";
-  # Only nh is mocked. Nix archives real local inputs and registers real GC roots.
-  nh = pkgs.writeShellScriptBin "nh" ''
-    ln -sfn ${system} "''${@: -1}"
-  '';
-in
 pkgs.testers.runNixOSTest {
   name = "nxf-shared-records";
   nodes.machine = {
@@ -22,15 +15,13 @@ pkgs.testers.runNixOSTest {
       };
       outsider.isNormalUser = true;
     };
-    environment.systemPackages = [ nh ];
+    systemd.services.nxf-api.wantedBy = pkgs.lib.mkForce [ ];
     nix.settings.experimental-features = [
       "nix-command"
       "flakes"
     ];
   };
   testScript = ''
-    import shlex
-
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.succeed("mkdir -p /srv/input /srv/machine /var/cache/nxf")
@@ -66,21 +57,12 @@ pkgs.testers.runNixOSTest {
     tree = machine.succeed("sudo -u nxf git -C /srv/machine rev-parse 'HEAD^{tree}'").strip()
     record = "/var/lib/nxf/systems/" + tree
 
-    # A service build can replace an old record without sharing directory access.
-    machine.succeed("ln -s /missing " + record)
-    env = "NXF_SOCKET= NXF_FLAKE=/srv/machine NXF_SYSTEM=${system} NXF_STATE=/var/lib/nxf"
-    machine.succeed("sudo -u nxf env " + env + " HOME=/var/cache/nxf nxf build")
-    assert machine.succeed("stat -c '%U %G' " + record).strip() == "nxf nxf"
-    assert machine.succeed("readlink " + record).strip() == "${system}"
+    machine.succeed("sudo -u nxf ln -s /run/current-system " + record)
+    machine.fail("test -S /run/nxf/nxf.sock")
     for user in ["alice", "outsider"]:
-        machine.fail(f"sudo -u {user} env {env} nxf build")
+        machine.fail(f"sudo -u {user} test -w /run/nxf/worker.sock")
         machine.fail(f"sudo -u {user} cat /srv/machine/flake.nix")
         machine.fail(f"sudo -u {user} rm {record}")
     machine.succeed("systemctl restart nxf-permissions.service")
-    source = machine.succeed("readlink -f /var/lib/nxf/sources/input").strip()
-    assert source.startswith("/nix/store/")
-    machine.succeed("nix-collect-garbage")
-    machine.succeed("test -f " + shlex.quote(source + "/value"))
-    machine.succeed("sudo -u nxf test -r " + shlex.quote(source + "/value"))
   '';
 }

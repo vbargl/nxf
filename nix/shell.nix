@@ -8,7 +8,6 @@ pkgs.mkShell {
     rustc
     rustfmt
     rust-analyzer
-    dix
     git
     nh
     # The tests run these; the host's may be missing or behave differently.

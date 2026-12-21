@@ -5,39 +5,37 @@ use crate::platform::{git, process, state};
 use crate::terminal::output;
 use crate::updates::hold;
 use serde_json::{json, Value};
-use std::{io::Read, path::PathBuf, process::Command};
+use std::{path::PathBuf, process::Command};
 
 #[derive(clap::Args, Default)]
 #[group(multiple = true)]
 pub struct Target {
     /// Read mTLS contexts from one TOML file.
-    #[arg(long, value_name = "FILE", conflicts_with = "local")]
+    #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
     /// Use a named mTLS context for this command.
     #[arg(long)]
     pub context: Option<String>,
-    /// Ignore the selected context and operate on this machine.
-    #[arg(long, conflicts_with = "context")]
-    pub local: bool,
-    #[arg(skip)]
-    pub(crate) remote: Option<crate::client::contexts::Entry>,
+}
+
+pub(crate) struct Machine {
+    pub(crate) config: Option<PathBuf>,
+    pub(crate) name: String,
+    pub(crate) entry: crate::client::contexts::Entry,
 }
 
 impl Target {
-    pub(crate) fn select(&mut self) -> Result<(), String> {
-        if self.context.is_none() && !self.local {
-            self.context = crate::client::contexts::current(self.config.as_deref())?;
-        }
-        Ok(())
+    pub(crate) fn resolve(self) -> Result<Machine, String> {
+        let path = self.config.as_deref();
+        let name = match self.context {
+            Some(name) => name,
+            None => crate::client::contexts::current(path)?,
+        };
+        crate::client::contexts::named(path, &name)
     }
-    pub(crate) fn resolve(mut self) -> Result<Self, String> {
-        self.select()?;
-        match &self.context {
-            Some(name) => crate::client::contexts::named(self.config.as_deref(), name),
-            None => Ok(self),
-        }
-    }
+}
 
+impl Machine {
     pub(crate) fn fetch_status(&self, inputs: bool) -> Result<Value, String> {
         let status = self.call(&json!({"op":"status","includeInputs":inputs}))?;
         if inputs && !status["runningInputs"].is_object() {
@@ -58,30 +56,15 @@ impl Target {
         self.status(&value);
         if let Some(inputs) = inputs {
             crate::client::contexts::matrix(
-                std::iter::once((self.node().as_str(), Some(&value["runningInputs"]))),
+                std::iter::once((self.name.as_str(), Some(&value["runningInputs"]))),
                 inputs,
             );
         }
         Ok(true)
     }
 
-    fn call(&self, request: &Value) -> Result<Value, String> {
-        if let Some(remote) = &self.remote {
-            return remote.call(request);
-        }
-        if self.context.is_some() || self.config.is_some() {
-            return Err("Unresolved remote context".into());
-        }
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let response = process::feed(
-            Command::new(exe).arg("machine-request"),
-            &request.to_string(),
-        )?;
-        if !response.status.success() {
-            return Err(String::from_utf8_lossy(&response.stderr).trim().to_string());
-        }
-        serde_json::from_slice(&response.stdout)
-            .map_err(|e| format!("Invalid machine response: {e}"))
+    pub(crate) fn call(&self, request: &Value) -> Result<Value, String> {
+        self.entry.call(request)
     }
 
     pub fn run(&self, request: Value, json: bool) -> Result<bool, String> {
@@ -104,20 +87,12 @@ impl Target {
         )
     }
 
-    fn node(&self) -> String {
-        self.context
-            .clone()
-            .unwrap_or_else(crate::platform::nixos::hostname)
-    }
-
     fn show(&self, value: Value, json: bool, op: &str) -> Result<bool, String> {
         if json {
             output::data(&serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?);
         } else if value["phase"] == "trial" {
             self.trial(&value, &value["previous"]["revision"]);
-            if value["rebootRequired"] == true
-                || (self.remote.is_none() && crate::platform::nixos::reboot_required())
-            {
+            if value["rebootRequired"] == true {
                 output::attention("Restart needed after confirmation");
             }
         } else {
@@ -132,19 +107,25 @@ impl Target {
             };
             output::table(
                 ["NODE", "OPERATION", "STATE", "REVISION"],
-                &[[&self.node(), op, state, &revision(&value["revision"])]],
+                &[[&self.name, op, state, &revision(&value["revision"])]],
             );
         }
         Ok(true)
     }
 
     pub(crate) fn status(&self, value: &Value) {
+        if let Some(reason) = value["hold"]["reason"].as_str() {
+            output::attention(&format!(
+                "Automatic updates are held: {}",
+                crate::terminal::text::plain(reason)
+            ));
+        }
         let pending = &value["pending"];
         let running = &value["running"];
         let confirmed = &value["confirmed"];
         if pending["phase"] == "trial" {
             self.trial(pending, confirmed);
-            if self.remote.is_some() && value["rebootRequired"] == true {
+            if value["rebootRequired"] == true {
                 output::attention("Restart needed after confirmation");
             }
             return;
@@ -154,7 +135,7 @@ impl Target {
         output::table(
             ["NODE", "STATE", "RUNNING", "CONFIRMED", "REBOOT"],
             &[[
-                &self.node(),
+                &self.name,
                 state,
                 &revision(running),
                 &revision(confirmed),
@@ -171,7 +152,7 @@ impl Target {
         output::table(
             ["NODE", "STATE", "CANDIDATE", "CONFIRMED", "DEADLINE"],
             &[[
-                &self.node(),
+                &self.name,
                 "trial",
                 &revision(&trial["revision"]),
                 &revision(confirmed),
@@ -179,10 +160,7 @@ impl Target {
             ]],
         );
         output::line("");
-        let mut flags = match &self.context {
-            Some(name) => format!(" --context {}", crate::provision::ssh::quoted(name)),
-            None => " --local".to_string(),
-        };
+        let mut flags = format!(" --context {}", crate::provision::ssh::quoted(&self.name));
         if let Some(file) = &self.config {
             flags.push_str(&format!(
                 " --config {}",
@@ -225,8 +203,7 @@ pub(crate) fn revision(value: &Value) -> String {
 }
 
 /// Update selected flake inputs or confirm the current trial.
-#[derive(clap::Parser)]
-#[command(name = "nxf upgrade", bin_name = "nxf upgrade")]
+#[derive(clap::Args)]
 pub struct Upgrade {
     #[command(flatten)]
     target: Target,
@@ -265,20 +242,7 @@ impl Upgrade {
     }
 }
 
-pub fn use_upgrade() -> bool {
-    let args: Vec<_> = std::env::args().skip(2).collect();
-    !args.iter().any(|a| a == "--dry-run")
-        && args.iter().any(|a| {
-            matches!(
-                a.split('=').next(),
-                Some(
-                    "-h" | "--help" | "--try" | "--timeout" | "--config" | "--context" | "--local"
-                )
-            )
-        })
-}
-
-fn public_status(include_inputs: bool) -> Result<Value, String> {
+fn public_status(include_inputs: bool, admin: bool) -> Result<Value, String> {
     let comparison = status::compare().map_err(|_| "Machine status unavailable")?;
     let latest = std::fs::read(state::update_file(&state::updater_dir()))
         .ok()
@@ -298,6 +262,9 @@ fn public_status(include_inputs: bool) -> Result<Value, String> {
     };
     let mut result = json!({"running":running,"confirmed":confirmed,
         "rebootRequired":crate::platform::nixos::reboot_required(),"pending":pending,"lastUpdate":latest.map(|s|s.results.into_iter().map(|r|r.kind.as_str()).collect::<Vec<_>>())});
+    if admin {
+        result["hold"] = json!(hold::active().map(|h| h.to_json()));
+    }
     if include_inputs {
         let rev = running.as_str().ok_or("Unknown running revision")?;
         let lock = serde_json::from_str(&git::show_file(&comparison.dir, rev, "flake.lock")?)
@@ -307,17 +274,9 @@ fn public_status(include_inputs: bool) -> Result<Value, String> {
     Ok(result)
 }
 
-pub fn worker() -> Result<bool, String> {
+pub(crate) fn worker(input: &str) -> Result<Vec<u8>, String> {
     output::divert();
-    let mut bytes = Vec::new();
-    std::io::stdin()
-        .take(16 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err("Request exceeds 16 MiB".into());
-    }
-    let request: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid machine request")?;
+    let request: Value = serde_json::from_str(input).map_err(|_| "Invalid machine request")?;
     if request["op"] == "upgrade" && !request["timeout"].is_null() {
         let timer = process::capture(Command::new(crate::platform::nixos::systemctl()).args([
             "is-active",
@@ -329,10 +288,29 @@ pub fn worker() -> Result<bool, String> {
         }
     }
     let result = match request["op"].as_str() {
-        Some("status") => public_status(request["includeInputs"] == true)?,
+        Some("hold") => {
+            let until: Option<u64> =
+                serde_json::from_value(request["until"].clone()).map_err(|e| e.to_string())?;
+            let reason = request["reason"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("Missing reason")?;
+            if until.is_some_and(|end| end <= crate::platform::time::now()) {
+                return Err("The hold would end in the past.".into());
+            }
+            let held = hold::set(reason, until)?;
+            json!({"message":format!("Automatic updates are held: {}",held.describe())})
+        }
+        Some("release") => json!({"released":hold::clear()?}),
+        Some("doctor") => json!(crate::client::doctor::checks()),
+        Some("auto-update") => {
+            json!({"ok":crate::updates::auto_update::run(&state::updater_dir())?})
+        }
+        Some("status") => {
+            public_status(request["includeInputs"] == true, request["admin"] == true)?
+        }
         Some("read" | "edit" | "upgrade" | "rollback") => transaction::execute(&request)?,
         _ => return Err("Unsupported machine operation".into()),
     };
-    output::data(&result.to_string());
-    Ok(true)
+    serde_json::to_vec(&result).map_err(|e| e.to_string())
 }

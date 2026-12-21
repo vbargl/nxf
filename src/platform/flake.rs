@@ -44,16 +44,13 @@ pub fn checkout() -> Result<PathBuf, String> {
 }
 
 /// Updates the given inputs, or all of them, in the lockfile, without committing it.
-pub fn update(dir: &Path, inputs: &[String], refresh: bool) -> Result<(), String> {
+pub fn update(dir: &Path, inputs: &[String]) -> Result<(), String> {
     let mut nix = Command::new("nix");
     nix.args(["flake", "update"])
         .args(inputs)
         .arg("--flake")
         .arg(dir)
         .args(["--log-format", "internal-json"]);
-    if refresh {
-        nix.arg("--refresh");
-    }
     output::stream(&mut nix, true, inputs)
 }
 
@@ -85,33 +82,6 @@ pub fn update_settings(dir: &Path, configuration: &str) -> Result<Value, String>
             ]),
     )?;
     serde_json::from_slice(&output.stdout).map_err(|err| err.to_string())
-}
-
-/// The store paths of an archived flake's inputs, and of theirs.
-fn archived(node: &Value, paths: &mut Vec<PathBuf>) {
-    let Some(inputs) = node.get("inputs").and_then(Value::as_object) else {
-        return;
-    };
-    for input in inputs.values() {
-        if let Some(path) = input.get("path").and_then(Value::as_str) {
-            let path = PathBuf::from(path);
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-        archived(input, paths);
-    }
-}
-
-/// Copies every locked input of the flake, and theirs, into the Nix store,
-/// and returns where they are. Nix reads a locked input from the store when
-/// it is there, and asks its origin only when it is not.
-pub fn archive(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let said = nix(dir, &["flake", "archive", "--json"])?;
-    let tree: Value = serde_json::from_str(&said).map_err(|err| err.to_string())?;
-    let mut paths = Vec::new();
-    archived(&tree, &mut paths);
-    Ok(paths)
 }
 
 /// The name nxf expects the machine's configuration to have.

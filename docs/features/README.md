@@ -13,22 +13,16 @@ Use `nxf rollout` to install unmanaged machines from a shared template.
 
 ## Manage changes
 
-**[Fleet upgrades over SSH](rollout-upgrade.md)**<br>
+**[Fleet upgrades over mTLS](rollout-upgrade.md)**<br>
 `nxf rollout --upgrade` upgrades one machine first, then the rest in batches.
 
 **[Machine management](machine-management.md)**<br>
-Edit a machine’s flake, try an upgrade and recover over the local socket or mTLS API.
+Edit a machine’s flake, try an upgrade and recover over the mTLS API.
 
 **[Automatic updates](automatic-updates.md)**<br>
 The timer updates a machine and restores its previous system if health checks fail.
 
-**[Refreshing flake inputs](input-refresh.md)**<br>
-In standalone mode, use `--refresh` to check upstream sources before the Nix fetcher cache expires.
-
 ## Understand local state and permissions
 
-**[Shared build records](build-records.md)**<br>
-Map a checkout’s Git tree to the NixOS system it produced, across users and the updater.
-
-**[Local task socket](task-socket.md)**<br>
-The Unix socket runs local requests as the service user `nxf`.
+**[Machine build records](build-records.md)**<br>
+Map a checkout’s Git tree to the NixOS system it produced, for activation and recovery.

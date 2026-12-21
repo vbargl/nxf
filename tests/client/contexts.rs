@@ -52,8 +52,6 @@ fn lifecycle() {
     }
     fx.run(&["config", "use", "laptop"]).ok();
     assert_contains(&fx.run(&["config"]).stdout, "*         laptop");
-    assert_ne!(fx.run(&["config", "remove", "laptop"]).code, 0);
-    fx.run(&["config", "use", "--local"]).ok();
     fx.run(&["config", "remove", "laptop"]).ok();
     assert!(keys.join("admin-key.pem").is_file());
     assert!(!fx.run(&["config"]).stdout.contains("laptop"));
@@ -72,5 +70,5 @@ fn invalid_selection() {
         assert_ne!(result.code, 0);
         assert_contains(&result.stderr, "Unknown context: gone");
     }
-    fx.run(&["status", "--local"]).ok();
+    assert_ne!(fx.run(&["status", "--local"]).code, 0);
 }

@@ -1,12 +1,15 @@
 # Machine management
 
-Edit a machine’s flake, try an upgrade and recover over the local socket or mTLS API.
+Edit a machine’s flake, try an upgrade and recover over the mTLS API.
 
 ## Brief
 
-Operators can manage a PC through its Unix socket or its direct
+Operators can manage a PC through its direct
 [gRPC API](../../proto/machine.proto). Each machine chooses its inputs and
 modules. The agent serializes changes. Opening the editor holds no lock.
+
+Local clients also use a named context and client certificate. The systemd
+worker socket is private to the service. Group membership grants no API role.
 
 ### Set up mutual TLS
 
@@ -14,7 +17,7 @@ Enable the module in the machine configuration before installation.
 
 ```nix
 services.nxf = {
-  api.enable = true;
+  enable = true;
   api.listen = "192.0.2.10:7443";
   autoUpdate.enable = true;
 };

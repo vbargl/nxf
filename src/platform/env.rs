@@ -8,12 +8,7 @@ use std::time::Duration;
 pub const FLAKE: &str = "NXF_FLAKE";
 /// Setting: the per-user state; `$XDG_STATE_HOME/nxf`, then `~/.local/state/nxf`.
 pub const STATE: &str = "NXF_STATE";
-/// Setting: the socket of `nxf serve`, which runs tasks as the user `nxf`; `/run/nxf/nxf.sock` when it exists. Empty: tasks run here.
-pub const SOCKET: &str = "NXF_SOCKET";
-/// Set by the socket server from the kernel's peer credentials.
-pub const CLIENT_UID: &str = "NXF_CLIENT_UID";
 pub const EDITOR: &str = "EDITOR";
-pub const MANAGED: &str = "NXF_MANAGED";
 pub const NXF_INPUT: &str = "NXF_INPUT";
 pub const API_SOCKET: &str = "NXF_API_SOCKET";
 /// Setting: the seconds each hook has to end; 60.

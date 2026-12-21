@@ -1,5 +1,5 @@
 //! Named mTLS targets are resolved on the operator's machine.
-use crate::machine::management::{revision, Target};
+use crate::machine::management::{revision, Machine};
 use crate::platform::{env, time};
 use crate::terminal::output;
 use serde::{Deserialize, Serialize};
@@ -41,13 +41,8 @@ pub(crate) enum Action {
         #[arg(long)]
         key: Option<PathBuf>,
     },
-    /// Select a default machine, or use --local to clear the selection.
-    Use {
-        #[arg(required_unless_present = "local")]
-        name: Option<String>,
-        #[arg(long, conflicts_with = "name")]
-        local: bool,
-    },
+    /// Select a default machine.
+    Use { name: String },
     /// Forget a context without deleting its credential files.
     Remove { name: String },
 }
@@ -187,16 +182,14 @@ pub(crate) fn configure(path: Option<&Path>, action: Option<Action>) -> Result<b
                 },
             );
         }
-        Action::Use { name, .. } => {
-            if let Some(name) = &name {
-                config.require(name)?
-            }
-            config.current = name;
+        Action::Use { name } => {
+            config.require(&name)?;
+            config.current = Some(name);
         }
         Action::Remove { name } => {
             config.require(&name)?;
             if config.current.as_ref() == Some(&name) {
-                return Err("Select another context or run nxf config use --local first".into());
+                config.current = None;
             }
             config.contexts.remove(&name);
         }
@@ -208,25 +201,20 @@ pub(crate) fn configure(path: Option<&Path>, action: Option<Action>) -> Result<b
     Ok(true)
 }
 
-pub(crate) fn current(path: Option<&Path>) -> Result<Option<String>, String> {
-    if path.is_none()
-        && (env::is_set(env::CLIENT_UID)
-            || (env::var(env::HOME).is_none() && env::var(env::XDG_CONFIG_HOME).is_none()))
-    {
-        return Ok(None);
-    }
+pub(crate) fn current(path: Option<&Path>) -> Result<String, String> {
     let file = config_path(path)?;
-    let current = Config::read(&file)?.current;
-    if path.is_some() && current.is_none() {
-        return Err(format!(
-            "No active context in {}. Select one with --context.",
+    Config::read(&file)?.current.ok_or_else(|| {
+        format!(
+            "No active context in {}. Select one with nxf config use <name> or --context.",
             file.display()
-        ));
-    }
-    Ok(current)
+        )
+    })
 }
 
-fn load(path: Option<&Path>, selected: Option<&str>) -> Result<Vec<(String, Target)>, String> {
+pub(crate) fn load(
+    path: Option<&Path>,
+    selected: Option<&str>,
+) -> Result<Vec<(String, Machine)>, String> {
     let file = config_path(path)?;
     let dir = file.parent().ok_or("Expected a file path")?;
     let config = Config::read(&file)?;
@@ -244,18 +232,17 @@ fn load(path: Option<&Path>, selected: Option<&str>) -> Result<Vec<(String, Targ
             entry.ca = dir.join(entry.ca);
             entry.cert = dir.join(entry.cert);
             entry.key = dir.join(entry.key);
-            let target = Target {
-                context: Some(name.clone()),
+            let target = Machine {
+                name: name.clone(),
                 config: path.map(|_| file.clone()),
-                remote: Some(entry),
-                ..Target::default()
+                entry,
             };
             (name, target)
         })
         .collect())
 }
 
-pub(crate) fn named(path: Option<&Path>, name: &str) -> Result<Target, String> {
+pub(crate) fn named(path: Option<&Path>, name: &str) -> Result<Machine, String> {
     load(path, Some(name))?
         .pop()
         .map(|(_, target)| target)

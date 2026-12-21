@@ -312,15 +312,13 @@ impl Checkout {
                         let lock = dir.join("flake.lock");
                         for input in inputs {
                             let before = fs::read_to_string(&lock).map_err(io)?;
-                            if let Err(reason) =
-                                flake::update(&dir, std::slice::from_ref(&input), false)
-                            {
+                            if let Err(reason) = flake::update(&dir, std::slice::from_ref(&input)) {
                                 process::write_atomic(&lock, &before).map_err(io)?;
                                 failures.push(json!({"input":input,"reason":reason}));
                             }
                         }
                     } else {
-                        flake::update(&dir, &inputs, false)?;
+                        flake::update(&dir, &inputs)?;
                     }
                     edit::verify_input(&dir)?;
                 }

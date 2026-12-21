@@ -25,12 +25,9 @@ const GIT_ENV: [(&str, &str); 6] = [
 /// The variables that src/ reads, apart from HOME and PATH, which the fixture
 /// sets, and USER and TMPDIR, which nxf gets from the caller. The caller's
 /// values of these are removed before the fixture's own are set.
-const INHERITED: [&str; 29] = [
+const INHERITED: [&str; 26] = [
     "NXF_INPUT",
     "NXF_API_SOCKET",
-    "NXF_MANAGED",
-    "NXF_CLIENT_UID",
-    "NXF_SOCKET",
     "NXF_BOOTED",
     "NXF_HOOKS_DIR",
     "NXF_HOOK_TIMEOUT",
@@ -295,7 +292,6 @@ ln -sfn "${{NXF_TEST_BUILD:-{root}/system}}" "${{@: -1}}"
         ("NXF_HOOKS_DIR", dir.join("no-hooks").display().to_string()),
         ("NO_COLOR", "1".to_string()),
         // Empty: tasks run here, also on a machine that has the socket of the module.
-        ("NXF_SOCKET", String::new()),
         ("HOME", home.display().to_string()),
         ("XDG_CACHE_HOME", home.join(".cache").display().to_string()),
         (
@@ -709,4 +705,33 @@ pub fn assert_contains(text: &str, part: &str) {
 #[track_caller]
 pub fn assert_lacks(text: &str, part: &str) {
     assert!(!text.contains(part), "unexpected <{part}> in:\n{text}");
+}
+
+pub mod api;
+pub fn machine() -> Fixture {
+    let systems = fake_systems();
+    let mut fx = fixture()
+        .with("NXF_INPUT", "path:./nxf")
+        .with("NXF_TEST_BUILD", &systems.two);
+    let running = fx.dir.join("running");
+    std::os::unix::fs::symlink(&systems.one, &running).unwrap();
+    fx.set("NXF_SYSTEM", running);
+    append(
+        &fx.dir.join("bin/nh"),
+        "\nif [[ $2 == test ]]; then ln -sfn \"$3\" \"$NXF_SYSTEM\"; fi\n",
+    );
+    let path = fx.checkout.join("flake.nix");
+    let source = std::fs::read_to_string(&path).unwrap().replacen(
+        "{\n",
+        "{\n  inputs.nxf.url = \"path:./nxf\";\n",
+        1,
+    );
+    std::fs::write(path, source).unwrap();
+    std::fs::create_dir(fx.checkout.join("nxf")).unwrap();
+    std::fs::write(fx.checkout.join("nxf/flake.nix"), "{outputs = _: {};}").unwrap();
+    git(&fx.checkout, &["add", "."]);
+    sh("nix", &["flake", "lock", fx.checkout.to_str().unwrap()]);
+    commit(&fx.checkout, "managed");
+    fx.record_build(&systems.one);
+    fx
 }

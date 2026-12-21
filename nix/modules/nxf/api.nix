@@ -50,14 +50,12 @@
   };
   assertions = [
     {
-      assertion =
-        cfg.managed
-        && builtins.all (p: lib.hasPrefix "/" p && !(lib.hasPrefix "/nix/store/" p)) [
-          cfg.api.ca
-          cfg.api.cert
-          cfg.api.key
-        ];
-      message = "The nxf API needs managed mode and absolute credential paths outside the Nix store.";
+      assertion = builtins.all (p: lib.hasPrefix "/" p && !(lib.hasPrefix "/nix/store/" p)) [
+        cfg.api.ca
+        cfg.api.cert
+        cfg.api.key
+      ];
+      message = "The nxf API needs absolute credential paths outside the Nix store.";
     }
   ];
   systemd.services.nxf-api = {

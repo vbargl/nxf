@@ -38,7 +38,7 @@ pkgs.testers.runNixOSTest {
   nodes.machine = { lib, ... }: {
     imports = [ self.nixosModules.default ];
     services.nxf = {
-      api.enable = true;
+      enable = true;
       autoUpdate = {
         enable = true;
         schedule = "2099-01-01 00:00:00";
@@ -54,10 +54,6 @@ pkgs.testers.runNixOSTest {
       wantedBy = lib.mkForce [ ];
     };
     systemd.services."nxf-worker@".environment = {
-      NXF_SYSTEM = running;
-      NXF_INPUT = "git+file:///srv/input";
-    };
-    systemd.services."nxf@".environment = {
       NXF_SYSTEM = running;
       NXF_INPUT = "git+file:///srv/input";
     };
@@ -135,9 +131,18 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl start nxf-auto-update.service")
     saved = json.loads(machine.succeed("cat /var/lib/nxf/update.json"))
     assert saved["results"][0]["details"] == ["waiting for trial confirmation"], saved
+    machine.fail("test -S /run/nxf/nxf.sock")
+    machine.fail("NXF_SOCKET= nxf read")
+    machine.succeed("nxf config use admin-ca.pem")
     assert json.loads(machine.succeed("nxf read")) == request("read")
     machine.fail("nxf switch")
-    machine.fail("nxf --json upgrade --fleet")
+    machine.fail(pki + cli("hold --reason denied", "reader"))
+    machine.succeed("nxf hold --reason test")
+    assert request("status --json")["hold"]["reason"] == "test"
+    assert "hold" not in request("status --json", "reader")
+    machine.succeed("nxf release")
+    machine.succeed(pki + "nxf config --config /tmp/fleet.toml add machine --endpoint https://localhost:7443 --ca ca.pem --cert admin.pem --key admin-key.pem")
+    assert "Waiting for trial confirmation" in machine.fail("nxf rollout --upgrade --config /tmp/fleet.toml 2>&1")
     assert request("status --json")["pending"]["revision"] == trial["revision"]
     bump("three")
     confirmed = request("upgrade --json")
@@ -163,6 +168,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl start nxf-auto-update.service")
     assert json.loads(machine.succeed("cat /etc/nixos/flake.lock"))["nodes"]["nxf"]["locked"]["rev"] == latest
     assert request("status --json", "reader")["lastUpdate"] == ["done", "done"]
+    assert "already up to date" in machine.succeed("nxf rollout --upgrade --config /tmp/fleet.toml")
 
     # Overlap both issuers during an accepted operation.
     machine.succeed(pki + "cp ca.pem old-ca.pem")

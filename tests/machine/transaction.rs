@@ -1,39 +1,12 @@
 //! Transaction workers run with a disposable checkout, store paths and mock nh.
 
 use crate::common;
-use crate::common::{commit, fake_systems, fixture, git, sh, Fixture};
+use crate::common::{commit, fake_systems, git, Fixture};
 use serde_json::{json, Value};
 use std::fs;
 use std::process::Command;
 
-fn machine() -> Fixture {
-    let systems = fake_systems();
-    let mut fx = fixture()
-        .with("NXF_INPUT", "path:./nxf")
-        .with("NXF_TEST_BUILD", &systems.two);
-    let running = fx.dir.join("running");
-    std::os::unix::fs::symlink(&systems.one, &running).unwrap();
-    fx.set("NXF_SYSTEM", running);
-    common::append(
-        &fx.dir.join("bin/nh"),
-        "\nif [[ $2 == test ]]; then ln -sfn \"$3\" \"$NXF_SYSTEM\"; fi\n",
-    );
-    let path = fx.checkout.join("flake.nix");
-    let source = fs::read_to_string(&path).unwrap().replacen(
-        "{\n",
-        "{\n  inputs.nxf.url = \"path:./nxf\";\n",
-        1,
-    );
-    fs::write(path, source).unwrap();
-    fs::create_dir(fx.checkout.join("nxf")).unwrap();
-    fs::write(fx.checkout.join("nxf/flake.nix"), "{outputs = _: {};}").unwrap();
-    git(&fx.checkout, &["add", "."]);
-    sh("nix", &["flake", "lock", fx.checkout.to_str().unwrap()]);
-    commit(&fx.checkout, "managed");
-    fx.record_build(&systems.one);
-    fx
-}
-
+use crate::common::machine;
 /// Isolate the service environment in a new test process.
 #[test]
 fn worker() {
@@ -74,9 +47,10 @@ fn trial(fx: &Fixture) -> Value {
 
 #[test]
 fn terminal_trial_and_rollback() {
-    let fx = machine().with("NXF_MANAGED", "1").with("NO_COLOR", "1");
+    let fx = machine().with("NO_COLOR", "1");
     let previous = fx.head();
     let pending = trial(&fx);
+    let _api = common::api::start(&fx);
     let status = fx.run(&["status"]);
     status.ok();
     for label in [
@@ -206,7 +180,8 @@ fn queued_confirmation() {
     let lock = fs::File::open(&path).unwrap();
     lock.lock().unwrap();
     let mut child = fx
-        .command(&["machine-request"])
+        .command(&["api-worker"])
+        .stdout(Stdio::piped())
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -228,8 +203,8 @@ fn queued_confirmation() {
     fs::remove_file(fx.updater.join("transaction.json")).unwrap();
     drop(lock);
     let result = child.wait_with_output().unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("pending trial changed"));
+    assert_eq!(result.stdout[0], 1);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("pending trial changed"));
     assert_eq!(fx.nh_actions(), ["build", "test"]);
 }
 
@@ -383,7 +358,8 @@ fn queued_conflict() {
     let lock = fs::File::open(fx.updater.join("run.lock")).unwrap();
     lock.lock().unwrap();
     let mut child = fx
-        .command(&["machine-request"])
+        .command(&["api-worker"])
+        .stdout(Stdio::piped())
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -402,8 +378,8 @@ fn queued_conflict() {
     assert!(child.try_wait().unwrap().is_none());
     drop(lock);
     let output = child.wait_with_output().unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.stdout[0], 1);
+    let stderr = String::from_utf8_lossy(&output.stdout);
     assert!(stderr.contains("Edit conflict: flake.nix"), "{stderr}");
     assert_eq!(
         fs::read_to_string(fx.checkout.join("flake.nix")).unwrap(),

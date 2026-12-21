@@ -6,7 +6,6 @@ mod common;
 mod env;
 mod flake;
 mod git;
-mod nixos;
 mod process;
 mod state;
 mod time;

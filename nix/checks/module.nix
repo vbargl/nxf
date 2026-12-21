@@ -60,7 +60,7 @@ let
   };
 
   # The command alone, with no timer.
-  command = system { services.nxf.managed = true; };
+  command = system { services.nxf.enable = true; };
 
   unit = config: name: config.systemd.units.${name}.text;
 
@@ -173,11 +173,14 @@ pkgs.runCommand "nxf-module-check"
       )
     );
     # The socket and the unit of each connection, for the machine with only the command too.
-    rootSocket = unit root "nxf.socket";
-    commandSocket = unit command "nxf.socket";
-    rootTask = unit root "nxf@.service";
-    commandTask = unit command "nxf@.service";
-    plainTask = unit plain "nxf@.service";
+    assertApi =
+      assert command.systemd.services ? nxf-api && !(command.systemd.sockets ? nxf);
+      "yes";
+    rootSocket = unit root "nxf-worker.socket";
+    commandSocket = unit command "nxf-worker.socket";
+    rootTask = unit root "nxf-worker@.service";
+    commandTask = unit command "nxf-worker@.service";
+    plainTask = unit plain "nxf-worker@.service";
     rootRefusals = refusals root;
     plainRefusals = refusals plain;
     commandRefusals = refusals command;
@@ -188,7 +191,7 @@ pkgs.runCommand "nxf-module-check"
     storeNixConfigRefusals = refusals storeNixConfig;
     pathNixConfigRefusals = refusals pathNixConfig;
     gitSettingsService = unit gitSettings "nxf-auto-update.service";
-    gitSettingsTask = unit gitSettings "nxf@.service";
+    gitSettingsTask = unit gitSettings "nxf-worker@.service";
     gitConfigFileService = unit gitConfigFile "nxf-auto-update.service";
     gitBothRefusals = refusals gitBoth;
     sudoRsRule = builtins.toJSON (
@@ -244,7 +247,7 @@ pkgs.runCommand "nxf-module-check"
     lacks() { ! grep --quiet --fixed-strings -- "$2" "$1" || { echo "unexpected in $1: $2"; cat "$1"; exit 1; }; }
 
     has "$rootServicePath" 'User=nxf'
-    has "$rootServicePath" 'bin/nxf auto-update'
+    has "$rootServicePath" 'bin/nxf scheduled-update'
     has "$rootServicePath" '"NXF_FLAKE=/etc/nixos"'
     has "$rootServicePath" '"NXF_STATE=/var/lib/nxf"'
     # The default identity comes first, the machine's own settings after it.
@@ -303,19 +306,19 @@ pkgs.runCommand "nxf-module-check"
     test "$commandSudo" = true
     test "$groupSudo" = false
 
-    # A task a person starts runs as the user nxf, through the socket that only the group reaches.
+    # Only the service account can reach the private worker.
     for socket in "$rootSocketPath" "$commandSocketPath"; do
-      has "$socket" 'ListenStream=/run/nxf/nxf.sock'
+      has "$socket" 'ListenStream=/run/nxf/worker.sock'
       has "$socket" 'Accept=true'
-      has "$socket" 'SocketMode=0660'
-      has "$socket" 'SocketGroup=nxf'
+      has "$socket" 'SocketMode=0600'
+      has "$socket" 'SocketUser=nxf'
     done
     for task in "$rootTaskPath" "$commandTaskPath" "$plainTaskPath"; do
       has "$task" 'User=nxf'
       has "$task" 'Group=nxf'
       has "$task" 'StandardInput=socket'
       has "$task" 'StandardOutput=socket'
-      has "$task" 'bin/nxf serve'
+      has "$task" 'bin/nxf api-worker'
       has "$task" 'CacheDirectory=nxf'
       has "$task" 'X-StopOnRemoval=false'
       has "$task" 'X-RestartIfChanged=false'

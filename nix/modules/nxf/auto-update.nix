@@ -106,7 +106,7 @@ in
     environment = runEnvironment;
     serviceConfig = runService // {
       Type = "oneshot";
-      ExecStart = "${lib.getExe cfg.package} auto-update";
+      ExecStart = "${lib.getExe cfg.package} scheduled-update";
       TimeoutStartSec = span auto.updateTimeout;
       Nice = 10;
       IOSchedulingClass = "idle";

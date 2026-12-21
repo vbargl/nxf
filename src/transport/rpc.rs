@@ -3,7 +3,7 @@
 use crate::platform::env;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 use serde_json::{json, Value};
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity, Server, ServerTlsConfig};
@@ -17,7 +17,8 @@ use wire::file_change::Change;
 use wire::machine_client::MachineClient;
 use wire::machine_server::{Machine, MachineServer};
 use wire::{
-    EditRequest, FileChange, ReadRequest, Reply, RollbackRequest, StatusRequest, UpgradeRequest,
+    EditRequest, Empty, FileChange, FleetUpgradeRequest, HoldRequest, ReadRequest, Reply,
+    RollbackRequest, StatusRequest, UpgradeRequest,
 };
 
 struct Agent;
@@ -33,7 +34,7 @@ fn credentials(ca: &Path, cert: &Path, key: &Path) -> Result<(Certificate, Ident
     ))
 }
 
-fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<(), Status> {
+fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<bool, Status> {
     let chain = request
         .peer_certs()
         .ok_or_else(|| Status::unauthenticated("Client certificate required"))?;
@@ -49,29 +50,15 @@ fn authorize<T>(request: &Request<T>, status_only: bool) -> Result<(), Status> {
     }
     let mut roles = cert.subject().iter_organizational_unit();
     match (roles.next().and_then(|v| v.as_str().ok()), roles.next()) {
-        (Some("admin"), None) => Ok(()),
-        (Some("reader"), None) if status_only => Ok(()),
+        (Some("admin"), None) => Ok(true),
+        (Some("reader"), None) if status_only => Ok(false),
         _ => Err(Status::permission_denied(
             "Certificate role does not allow this operation",
         )),
     }
 }
 
-fn execute(input: &str) -> Result<Vec<u8>, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let output = crate::platform::process::feed(
-        Command::new(exe)
-            .arg("machine-request")
-            .env(crate::platform::env::SOCKET, ""),
-        input,
-    )?;
-    if !output.status.success() {
-        return Err(crate::platform::process::tail(&String::from_utf8_lossy(
-            &output.stderr,
-        )));
-    }
-    Ok(output.stdout)
-}
+use crate::machine::management::worker as execute;
 
 /// A separate systemd unit owns the transaction even if it replaces the listener.
 pub fn socket_worker() -> Result<bool, String> {
@@ -145,8 +132,8 @@ async fn worker(request: Value) -> Answer {
 impl Machine for Agent {
     async fn status(&self, request: Request<StatusRequest>) -> Answer {
         let inputs = request.get_ref().include_inputs;
-        authorize(&request, !inputs)?;
-        worker(json!({"op":"status","includeInputs":inputs})).await
+        let admin = authorize(&request, !inputs)?;
+        worker(json!({"op":"status","includeInputs":inputs,"admin":admin})).await
     }
 
     async fn read(&self, request: Request<ReadRequest>) -> Answer {
@@ -179,6 +166,27 @@ impl Machine for Agent {
         worker(json!({"op":"upgrade","inputs":upgrade.inputs,"timeout":upgrade.timeout})).await
     }
 
+    async fn fleet_upgrade(&self, request: Request<FleetUpgradeRequest>) -> Answer {
+        authorize(&request, false)?;
+        worker(json!({"op":"upgrade","fleet":true,"inputs":request.into_inner().inputs})).await
+    }
+    async fn hold(&self, request: Request<HoldRequest>) -> Answer {
+        authorize(&request, false)?;
+        let h = request.into_inner();
+        worker(json!({"op":"hold","reason":h.reason,"until":h.until})).await
+    }
+    async fn doctor(&self, request: Request<Empty>) -> Answer {
+        authorize(&request, false)?;
+        worker(json!({"op":"doctor"})).await
+    }
+    async fn release(&self, request: Request<Empty>) -> Answer {
+        authorize(&request, false)?;
+        worker(json!({"op":"release"})).await
+    }
+    async fn auto_update(&self, request: Request<Empty>) -> Answer {
+        authorize(&request, false)?;
+        worker(json!({"op":"auto-update"})).await
+    }
     async fn rollback(&self, request: Request<RollbackRequest>) -> Answer {
         authorize(&request, false)?;
         worker(json!({"op":"rollback"})).await
@@ -241,6 +249,8 @@ pub fn call(
         .map_err(|e| format!("Client TLS error: {e}"))?;
     let channel = if request["op"] == "status" {
         channel.timeout(Duration::from_secs(30))
+    } else if request["op"] == "fleet-upgrade" {
+        channel.timeout(env::seconds(env::UPGRADE_TIMEOUT, 3 * 3600))
     } else {
         channel
     };
@@ -297,6 +307,24 @@ pub fn call(
                         })
                         .await
                 }
+                Some("fleet-upgrade") => {
+                    client
+                        .fleet_upgrade(FleetUpgradeRequest {
+                            inputs: strings("inputs")?,
+                        })
+                        .await
+                }
+                Some("hold") => {
+                    client
+                        .hold(HoldRequest {
+                            reason: request["reason"].as_str().ok_or("Missing reason")?.into(),
+                            until: request["until"].as_u64(),
+                        })
+                        .await
+                }
+                Some("release") => client.release(Empty {}).await,
+                Some("doctor") => client.doctor(Empty {}).await,
+                Some("auto-update") => client.auto_update(Empty {}).await,
                 Some("rollback") => client.rollback(RollbackRequest {}).await,
                 _ => return Err("Unknown management operation".into()),
             }

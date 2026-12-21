@@ -66,7 +66,7 @@ Boundaries:
 - The flake never exists on the computer that runs rollout; each machine
   founds and commits its own.
 - It does not upgrade machines that are already managed; that is
-  [Fleet upgrades over SSH](rollout-upgrade.md).
+  [Fleet upgrades over mTLS](rollout-upgrade.md).
 - A machine is managed when it has `/var/lib/nxf/installed.json` or an
   executable `/run/current-system/sw/bin/nxf`, also when its root file
   system is in memory. nxf on the `PATH` alone counts only on a machine that

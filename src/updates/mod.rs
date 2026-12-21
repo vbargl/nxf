@@ -6,4 +6,3 @@ pub mod hold;
 pub mod hooks;
 pub mod results;
 pub mod strategy;
-pub mod tasks;

@@ -3,9 +3,8 @@
 //! marks of unhealthy sources and the file of the updater's results.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use crate::platform::{env, process};
+use crate::platform::env;
 use crate::terminal::output;
 
 /// The default place of the updater's state, and where an installation puts it.
@@ -18,16 +17,10 @@ const UPDATE: &str = "update.json";
 pub const INSTALLED: &str = "installed.json";
 /// The link to the system that the last build made, in the per-user state.
 const RESULT: &str = "result";
-/// The directory of the source roots, in the per-user state.
-const SOURCES: &str = "sources";
-/// The directory of the marks of the trees whose sources are kept, in the per-user state.
-const KEPT: &str = "kept";
 /// The file of the hold on automatic updates, in the updater's state.
 const HOLD: &str = "hold.json";
 /// The file whose lock says that a run is going on, in the updater's state.
 const RUN: &str = "run.lock";
-/// The marker of the last update summary that this user has read.
-const READ: &str = "update-read";
 /// The directory of the marks of the sources that failed their health check.
 const BAD: &str = "bad";
 
@@ -52,21 +45,7 @@ impl std::fmt::Display for Tree {
     }
 }
 
-/// Makes what nxf creates writable by the group when the directory is: the
-/// group shares the checkout, and the next member must be able to change the
-/// lockfile and the Git objects this run writes. Returns whether it did.
-pub fn share_with_group(dir: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let shared = std::fs::metadata(dir).is_ok_and(|meta| meta.permissions().mode() & 0o020 != 0);
-    if shared {
-        // SAFETY: umask takes a number and cannot fail. The mask belongs to the
-        // process, so this must run before any thread is started.
-        unsafe { libc::umask(0o002) };
-    }
-    shared
-}
-
-/// Per-user state: result links, source roots, fallback records and read markers.
+/// Service state for build results.
 pub fn dir() -> PathBuf {
     env::var(env::STATE).unwrap_or_else(|| {
         env::var(env::XDG_STATE_HOME)
@@ -120,9 +99,7 @@ pub fn hold_file() -> PathBuf {
     updater_dir().join(HOLD)
 }
 
-/// Takes the lock of the one run at a time: the automatic update and every
-/// task that `nxf serve` starts. None when another run holds it. The lock is
-/// kept while the file lives, and the system drops it when the process ends.
+/// Try to acquire the same lock used by machine transactions.
 pub fn run_lock() -> Result<Option<std::fs::File>, String> {
     lock(false)
 }
@@ -165,14 +142,6 @@ fn lock(wait: bool) -> Result<Option<std::fs::File>, String> {
         return Ok(None);
     }
     Err(format!("cannot lock {}: {err}", file.display()))
-}
-
-/// The marker of the last update summary that this user has read.
-pub fn read_marker() -> PathBuf {
-    match env::text(env::CLIENT_UID).and_then(|uid| uid.parse::<u32>().ok()) {
-        Some(uid) => dir().join(format!("{READ}-{uid}")),
-        None => dir().join(READ),
-    }
 }
 
 /// The file of the results the updater saved last, in its state directory.
@@ -260,57 +229,6 @@ pub fn remember(tree: &Tree, system: &Path) {
     if let Err(err) = result {
         output::warning(&format!("build record was not saved: {err}"));
     }
-}
-
-/// Whether the sources of the tree are kept: its mark lists them, and each is
-/// still the target of a root and in the store.
-pub fn sources_kept(tree: &Tree) -> bool {
-    let Ok(listed) = std::fs::read_to_string(dir().join(KEPT).join(tree.as_str())) else {
-        return false;
-    };
-    let roots: Vec<PathBuf> = std::fs::read_dir(dir().join(SOURCES))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|root| std::fs::read_link(root.path()).ok())
-        .collect();
-    listed
-        .lines()
-        .map(Path::new)
-        .all(|source| roots.iter().any(|root| root == source) && source.exists())
-}
-
-/// Keeps the sources of the locked inputs in the Nix store, as GC roots in the
-/// state. They replace those of the build before, which stay when these cannot
-/// be kept; the mark of their tree replaces the marks of other trees.
-pub fn keep_sources(paths: &[PathBuf], tree: Option<&Tree>) -> Result<(), String> {
-    let sources = dir().join(SOURCES);
-    std::fs::create_dir_all(&sources)
-        .map_err(|err| format!("cannot create {}: {err}", sources.display()))?;
-    if !paths.is_empty() {
-        // Nix replaces the roots of the same name, and makes none when it fails.
-        process::run(
-            Command::new("nix")
-                .arg("build")
-                .args(paths)
-                .arg("--out-link")
-                .arg(sources.join("input")),
-        )?;
-    }
-    for root in std::fs::read_dir(&sources).into_iter().flatten().flatten() {
-        if std::fs::read_link(root.path()).is_ok_and(|source| !paths.contains(&source)) {
-            let _ = std::fs::remove_file(root.path());
-        }
-    }
-    let marks = dir().join(KEPT);
-    let _ = std::fs::remove_dir_all(&marks);
-    // A mark that cannot be written only means the next build keeps them again.
-    if let Some(tree) = tree {
-        let listed: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
-        let _ = std::fs::create_dir_all(&marks)
-            .and_then(|()| std::fs::write(marks.join(tree.as_str()), listed.join("\n")));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
