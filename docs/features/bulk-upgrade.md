@@ -44,10 +44,9 @@ Boundaries:
 - It does not restart machines and does not wait for them.
 - It keeps no record of an earlier run. A second run asks every machine
   again, from the first.
-- The SSH user must be able to work with the flake and to switch: root, or a
-  member of the group `nxf`. nxf does not check this before the first wave.
-- nxf holds no lock between its processes. Nothing keeps the upgrade and an
-  automatic update of the timer apart when both run on one machine.
+- On a managed machine the SSH user needs access to its socket as root or
+  a member of the group `nxf`. nxf does not check this before the first wave.
+- The target's socket and automatic updater share the machine's run lock.
 
 ## Acceptance scenarios
 

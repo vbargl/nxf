@@ -277,20 +277,25 @@ pkgs.runCommand "nxf-module-check"
     has "$plainServicePath" '"NXF_HOOK_TIMEOUT=60"'
     case " $plainEtc " in *" nxf/"*) echo "unexpected scripts: $plainEtc"; exit 1 ;; esac
     has "$healthCheck" 'systemctl --failed --no-legend'
-    # The group keeps what the update writes, and only the switch is elevated.
+    # Both services use the private state and check permissions before starting.
     has "$rootServicePath" 'Group=nxf'
-    has "$rootServicePath" 'UMask=0002'
+    for service in "$rootServicePath" "$rootTaskPath" "$commandTaskPath" "$plainTaskPath"; do
+      has "$service" 'UMask=0077'
+      has "$service" 'CacheDirectoryMode=0700'
+      has "$service" 'systemctl is-active --quiet nxf-permissions.service'
+      has "$service" 'nxf-check-permissions'
+      grep -E '^After=.*nxf-permissions.service' "$service"
+      grep -E '^Wants=.*nxf-permissions.service' "$service"
+    done
     # The user has no home; what tools write there goes to the cache.
     test "$rootHome" = /var/empty
     test "$rootCreateHome" = false
     has "$rootServicePath" '"HOME=/var/cache/nxf"'
     has "$rootServicePath" '"XDG_CACHE_HOME=/var/cache/nxf"'
     has "$rootServicePath" 'CacheDirectory=nxf'
-    has "$rootServicePath" 'CacheDirectoryMode=0750'
     has "$rootServicePath" '/run/wrappers'
-    has "$rootServicePath" 'nxf-permissions.service'
     lacks "$rootServicePath" 'StateDirectory'
-    has "$permissionsPath" 'chown --recursive nxf:nxf "$state"'
+    has "$permissionsPath" 'private_tree "$state"'
     test "$rootUser" = nxf
     test "$rootStrategies" = '{"inputs":{"work":"off"},"strategy":"flag"}'
     test "$plainStrategies" = '{"inputs":{},"strategy":"report"}'
@@ -308,7 +313,6 @@ pkgs.runCommand "nxf-module-check"
     for task in "$rootTaskPath" "$commandTaskPath" "$plainTaskPath"; do
       has "$task" 'User=nxf'
       has "$task" 'Group=nxf'
-      has "$task" 'UMask=0002'
       has "$task" 'StandardInput=socket'
       has "$task" 'StandardOutput=socket'
       has "$task" 'bin/nxf serve'
@@ -325,20 +329,19 @@ pkgs.runCommand "nxf-module-check"
       has "$rootServicePath" "\"$variable\""
     done
     has "$plainTaskPath" '"NXF_FLAKE=/srv/machine"'
-    has "$tmpfilesPath" 'd /var/lib/nxf 2775 nxf nxf -'
-    has "$tmpfilesPath" 'd /var/lib/nxf/systems 2775 nxf nxf -'
+    has "$tmpfilesPath" 'd /var/lib/nxf 0700 nxf nxf -'
+    has "$tmpfilesPath" 'd /var/lib/nxf/systems 0700 nxf nxf -'
+    has "$tmpfilesPath" 'd /var/cache/nxf 0700 nxf nxf -'
     has "$permissionsUnitPath" 'Type=oneshot'
     has "$permissionsPath" 'chown nxf:nxf "$flake"'
-    has "$permissionsPath" 'chmod 2775 "$flake"'
-    has "$permissionsPath" 'core.sharedRepository group'
-    # Git rewrites its configuration as root, so the owner is set after it.
-    line() { grep --line-number --fixed-strings -- "$1" "$permissionsPath" | cut -d: -f1; }
-    test "$(line 'core.sharedRepository group')" -lt "$(line 'chown --recursive nxf:nxf "$flake/.git"')"
+    has "$permissionsPath" 'chmod 00700 "$flake"'
+    has "$permissionsPath" '--unset-all core.sharedRepository'
+    has "$permissionsPath" 'private_tree "$flake/.git"'
     has "$permissionsPath" "flake=/etc/nixos"
     test "$rootGroup" = true
     test "$commandGroup" = true
     test "$commandHasTimer" = false
-    # Git trusts the checkout the user nxf owns, for root and every member.
+    # Root can inspect the checkout the user nxf owns.
     has "$gitconfig" 'directory = "/etc/nixos"'
     has "$commandGitconfig" 'directory = "/etc/nixos"'
     has "$rootTimerPath" 'OnCalendar=*-*-* 00/6:00:00'

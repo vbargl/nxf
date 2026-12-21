@@ -151,11 +151,23 @@ let
   runService = {
     User = group;
     Group = group;
-    # What a run writes stays writable by the group.
-    UMask = "0002";
+    UMask = "0077";
+    # Wants + After avoids stopping a switch that restarts the permissions unit.
+    ExecStartPre = [
+      "${config.systemd.package}/bin/systemctl is-active --quiet nxf-permissions.service"
+      (pkgs.writeShellScript "nxf-check-permissions" ''
+        set -eu
+        for dir in "$NXF_FLAKE" "$NXF_STATE" "$NXF_STATE/systems" "$HOME"; do
+          if [ "$(${pkgs.coreutils}/bin/stat -c '%a:%U:%G' -- "$dir")" != 700:nxf:nxf ]; then
+            echo "Expected a private nxf directory at $dir. Restart nxf-permissions.service." >&2
+            exit 1
+          fi
+        done
+      '')
+    ];
     # systemd creates /var/cache/nxf for the user of the service.
     CacheDirectory = "nxf";
-    CacheDirectoryMode = "0750";
+    CacheDirectoryMode = "0700";
   };
 in
 {
@@ -175,8 +187,8 @@ in
       description = ''
         Directory of the machine flake: a local Git repository with a
         `flake.lock` and one configuration under `nixosConfigurations`. The
-        user `nxf`, which runs the update, owns it, and the group `nxf` may
-        write it, so every member of the group can work with nxf.
+        user `nxf` owns this private directory. Members of the group `nxf`
+        use the local socket to manage the machine.
       '';
     };
 
@@ -376,8 +388,7 @@ in
       environment.systemPackages = [ cfg.package ];
       environment.variables.NXF_FLAKE = cfg.flake;
 
-      # Whoever is in this group works with nxf: they write the flake and the
-      # state of the updater. The user nxf owns both, always.
+      # Membership grants access to the socket.
       users.groups.${group} = { };
 
       # Every task runs as this user, not as root and not as the one who asked
@@ -386,7 +397,7 @@ in
       # reach private inputs is given to it by path. Only the switch is
       # elevated, with sudo, and that needs no password: nh calls sudo for it,
       # and an unattended run cannot answer. The group has no sudo: it reaches
-      # the user nxf only through the socket, which runs tasks and nothing else.
+      # the user nxf only through the socket.
       users.users.${group} = {
         isSystemUser = true;
         inherit group;
@@ -406,7 +417,7 @@ in
       # connection, with the connection as its input and output. nxf finds the
       # socket at this place, with no variable.
       systemd.sockets.nxf = {
-        description = "Run nxf tasks as the user ${group}";
+        description = "Manage the local machine through nxf";
         wantedBy = [ "sockets.target" ];
         listenStreams = [ socket ];
         socketConfig = {
@@ -418,7 +429,9 @@ in
         };
       };
       systemd.services."nxf@" = {
-        description = "Run an nxf task as the user ${group}";
+        description = "Run an nxf request as the user ${group}";
+        wants = [ "nxf-permissions.service" ];
+        after = [ "nxf-permissions.service" ];
         # The switch a task performs must not stop or restart it.
         restartIfChanged = false;
         stopIfChanged = false;
@@ -433,26 +446,28 @@ in
         };
       };
 
-      # Git refuses a checkout another user owns, and the user nxf owns this
-      # one: root and the other members of the group would be refused.
+      # Root can inspect the repository owned by nxf.
       programs.git.enable = lib.mkDefault true;
       programs.git.config.safe.directory = [ cfg.flake ];
 
       systemd.tmpfiles.rules = [
-        "d /var/lib/nxf 2775 ${group} ${group} -"
-        "d /var/lib/nxf/systems 2775 ${group} ${group} -"
+        "d /var/lib/nxf 0700 ${group} ${group} -"
+        "d /var/lib/nxf/systems 0700 ${group} ${group} -"
+        "d ${cache} 0700 ${group} ${group} -"
       ];
 
       # Only what nxf changes is handed over: the directory, the lockfile, the
       # repository and the state. The other files, such as secrets, keep their
       # owner and mode.
       systemd.services.nxf-permissions = {
-        description = "Give the user and the group ${group} the machine flake";
+        description = "Make the machine flake and state private to ${group}";
         wantedBy = [ "multi-user.target" ];
-        after = [ "local-fs.target" ];
+        after = [
+          "local-fs.target"
+          "systemd-tmpfiles-setup.service"
+        ];
         path = [
           pkgs.coreutils
-          pkgs.findutils
           pkgs.git
         ];
         serviceConfig = {
@@ -460,28 +475,42 @@ in
           RemainAfterExit = true;
         };
         script = ''
+          umask 0077
+          reject_link() {
+            if [ -L "$1" ]; then
+              echo "Refusing to manage symlink $1" >&2
+              exit 1
+            fi
+          }
+          private_tree() {
+            chown --recursive --no-dereference ${group}:${group} "$1"
+            chmod --recursive go-rwx,g-s "$1"
+          }
           state=/var/lib/nxf
-          if [ -d "$state" ]; then
-            chown --recursive ${group}:${group} "$state"
-            chmod --recursive g+rwX "$state"
-            find "$state" -type d -exec chmod g+s {} +
-          fi
+          reject_link "$state"
+          reject_link "$state/systems"
+          private_tree "$state"
           flake=${lib.escapeShellArg cfg.flake}
+          [ -n "$flake" ] || exit 0
+          if [ "$flake" = / ] || [ "$(realpath -m -- "$flake")" != "$flake" ]; then
+            echo "Expected an absolute, canonical machine flake directory other than /" >&2
+            exit 1
+          fi
           [ -d "$flake" ] || exit 0
+          # Five digits also clear the old setgid bit on directories.
+          chmod 00700 "$flake"
           chown ${group}:${group} "$flake"
-          chmod 2775 "$flake"
+          reject_link "$flake/flake.lock"
           if [ -e "$flake/flake.lock" ]; then
             chown ${group}:${group} "$flake/flake.lock"
-            chmod 664 "$flake/flake.lock"
+            chmod 0600 "$flake/flake.lock"
           fi
+          reject_link "$flake/.git"
           if [ -d "$flake/.git" ]; then
-            # New objects and refs of any member stay usable by the others.
-            # Before the owner is set: Git writes its configuration anew, as
-            # root.
-            git -C "$flake" config core.sharedRepository group
-            chown --recursive ${group}:${group} "$flake/.git"
-            chmod --recursive g+rwX "$flake/.git"
-            find "$flake/.git" -type d -exec chmod g+s {} +
+            reject_link "$flake/.git/config"
+            # Git returns 5 if the setting was already absent.
+            git config --file "$flake/.git/config" --unset-all core.sharedRepository || [ "$?" = 5 ]
+            private_tree "$flake/.git"
           fi
         '';
       };

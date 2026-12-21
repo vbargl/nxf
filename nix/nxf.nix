@@ -7,8 +7,8 @@
 {
   # Directory of the machine flake: a local Git repository with a
   # `flake.lock` and one configuration under `nixosConfigurations`. The
-  # user `nxf`, which runs the update, owns it, and the group `nxf` may
-  # write it, so every member of the group can work with nxf.
+  # user `nxf` owns this private directory. Members of the group `nxf`
+  # use the local socket to manage the machine.
   # services.nxf.flake = "/etc/nixos";
 
   services.nxf.autoUpdate = {

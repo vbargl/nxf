@@ -237,20 +237,19 @@ For the feature brief and acceptance scenarios, see
 
 The nh tasks record which committed Git tree produced each system, as a plain
 symlink `/var/lib/nxf/systems/<tree> -> /nix/store/<system>`. The module creates
-this directory as `nxf:nxf`, mode `2775`, without the sticky bit. Root, the
-user `nxf` and members of the group `nxf` can atomically replace each other's
-records. A build is recorded only if the tracked checkout still corresponds
-to what was built, including the lockfile built before an update commits it.
+this directory as `nxf:nxf`, mode `0700`. Manual and automatic builds publish
+records atomically as the same service user. A build is recorded only if
+the tracked checkout still corresponds to what was built, including the
+lockfile built before an update commits it.
 
 Without a provisioned shared directory, records stay in `<state>/systems`.
 Who creates the shared directory is in the boundaries of
 [Shared Builds](docs/features/shared-builds.md). If shared publication
 fails, nxf warns and tries the per-user location; record failures do not fail
 a successful build, update or activation. `nxf doctor` reports the destination
-and warns about an inaccessible shared directory, including group membership
-that needs a new login.
+and warns about an inaccessible shared directory.
 
-The per-user state directory is `NXF_STATE`, or `$XDG_STATE_HOME/nxf`, or
+For standalone runs the per-user state directory is `NXF_STATE`, or `$XDG_STATE_HOME/nxf`, or
 `~/.local/state/nxf`. `NXF_STATE` controls result links, source roots, read
 markers and fallback records; it does not disable shared publication.
 `NXF_UPDATER_STATE` overrides `/var/lib/nxf` for shared records and updater
@@ -285,7 +284,9 @@ Below the first line, status says when something needs attention:
 `nxf status` also prints the latest unread automatic update summary: the task
 results in `/var/lib/nxf/update.json`, and the result of
 `nxf-auto-update.service` when the service was killed before it saved. Each
-user sees a summary once; the marker is `<state>/update-read`. Only the latest
+user sees a summary once. The service records the connecting user's numeric
+UID in the filename `/var/lib/nxf/update-read-<uid>`. Standalone runs use
+`<state>/update-read`. Only the latest
 summary is kept. Invalid requests and `--json` do not mark anything as read,
 and reading status never starts a build, an activation or a retry.
 
@@ -299,7 +300,7 @@ and reading status never starts a build, an activation or a retry.
 - `writable`, `identity`: `update` can write and commit the lockfile;
 - `changes`: no uncommitted changes, whose builds would not be remembered;
 - `config`: the flake has the one configuration nxf works with;
-- `state`: the per-user state can be written;
+- `state`: the account running the check can write its state;
 - `records`: where build records go, with a warning when the shared
   directory exists and cannot be used;
 - `running`: the running system was built by nxf or the updater.
@@ -368,10 +369,8 @@ The flake provides the package and a NixOS module:
 `services.nxf.flake` (default `/etc/nixos`). It also creates the user and the
 group `nxf`, gives passwordless sudo exclusively to the user `nxf` (through
 `security.sudo` or `security.sudo-rs`, whichever is enabled), opens the
-socket `/run/nxf/nxf.sock` for the group, through which tasks
-run as the user `nxf`, creates `/var/lib/nxf`, hands the flake directory and
-that state over to the user and the group, and makes Git trust the flake
-directory for every user; see
+socket `/run/nxf/nxf.sock` for the group and gives the service user a private
+flake directory and state in `/var/lib/nxf`. See
 [Who runs it, and who may work with it](#who-runs-it-and-who-may-work-with-it).
 `services.nxf.autoUpdate.enable` does the same and adds the timer. The module
 refuses, when the configuration is evaluated, a machine without sudo, an empty
@@ -422,8 +421,8 @@ limit is 1), and not `unreachable:`. `nxf status --config <file> --json`
 prints one entry for each machine: its `status --json`, or an `error` with
 the text of its failed row.
 With `--config`, status takes only `--json`.
-`hold` and `release` need an SSH user that may write `/var/lib/nxf`: root or
-a member of the group `nxf`.
+On managed machines, the SSH user needs access to the target's local socket
+for `status`, `doctor`, `version --system`, `hold` and `release`.
 
 ### The hosts file
 
@@ -662,7 +661,7 @@ hosts.toml · 3 machines
   [hooks](#hooks) and the [health checks](#health-checks) do not apply, and
   the result is not the automatic update of `nxf status`. A wave stops on
   what `nxf upgrade` reports: a fetch, a build or a switch that fails.
-- The SSH user must be able to work with the flake and switch: root, or a
+- The SSH user needs access to the target's local socket as root or a
   member of the group `nxf`.
 - Each machine has `NXF_UPGRADE_TIMEOUT` seconds, 3 hours by default. A
   machine that takes longer has the row
@@ -906,9 +905,12 @@ configuration and Git identity. So a task gives the same result whether a
 member of the group, root, a script or the timer starts it, and the same
 result as the first run of the timer. Nothing of the caller's environment
 takes part, except `TERM`, `NO_COLOR`, `CLICOLOR` and `CLICOLOR_FORCE`, which
-only change how the output looks, and the size of the terminal. Only tasks
-are served: a command such as `hold`, `install` or `rollout` is not run for
-whoever reaches the socket, and runs where it is typed.
+only change how the output looks, and the size of the terminal.
+
+`status`, `doctor`, `version --system`, `hold` and `release` use the same
+socket and remain available during a build. A hold affects future automatic
+runs. Plain `version` reports the client's version. With `--config`, the
+client reads the hosts file and runs the command over SSH on each target.
 
 Only root and the members of the group `nxf` can reach the socket; for anyone
 else the task is refused with `cannot reach /run/nxf/nxf.sock` and is not
@@ -919,30 +921,31 @@ example with Ctrl-C, stops its task. A task that only prints what it would do
 (`--dry-run`) and the help run where they are typed.
 
 `nxf` finds the socket at that place by itself. `NXF_SOCKET` names another
-socket, and an empty `NXF_SOCKET` runs the tasks where they are typed, as on
-a machine without the module.
+socket. An empty `NXF_SOCKET` runs nxf under your own account, as on a
+machine without the module. This grants no access to private directories.
 
-The user `nxf` owns the flake directory and the state in `/var/lib/nxf`, and
-the group `nxf` may write them. The module creates both. Whoever else is in
-the group can work with nxf, with no other setting:
+The user `nxf` owns the flake directory, state in `/var/lib/nxf` and cache
+in `/var/cache/nxf`. All three directories have mode `0700`. To grant
+someone access to the socket, add them to the group and start a new login
+session.
 
 ```nix
 users.users.alice.extraGroups = [ "nxf" ];
 ```
 
-A member runs the tasks through the socket, and holds or releases updates. A
-member can also write the flake, and what is written there is what the next
-switch activates: the group is trusted with the configuration of the machine,
-although it has no sudo.
+Members can trigger a system switch. They cannot open the managed checkout
+or change the updater's files directly through group membership. Root retains
+access. Files copied into the Nix store remain readable there.
 
-The module hands over only what nxf changes: the directory, `flake.lock`, the
-`.git` repository, which it sets to `core.sharedRepository = group`, and the
-state. Other files, such as `secrets/`, keep their owner and mode. nxf creates
-its files writable by the group while the checkout is, for the commands that
-work on it: the tasks, `auto-update`, `status`, `doctor`, `version --system`
-and `init` of the directory nxf would use. The module makes Git trust the checkout for
-every user: Git refuses one that another user owns, which is the case for root
-and for the other members of the group.
+Use a canonical absolute path for `services.nxf.flake`. The service checks
+directory ownership and permissions before each run. After creating a new
+checkout on an active machine, restart `nxf-permissions.service` as root.
+
+Before upgrading from a group-writable checkout, review its contents and Git
+settings. Migration changes permissions and disables Git's group sharing.
+It preserves the existing checkout and state, including any earlier edits.
+Files outside `.git` and `flake.lock`, including `secrets/`, keep their
+ownership and modes. Make sure the service account can read what it needs.
 
 A flake that `nxf init` or `nxf install` founds belongs to whoever ran it,
 usually root, because the user `nxf` exists only once the configuration is

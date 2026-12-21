@@ -110,8 +110,8 @@ change them here first.
 | `nix/package.nix` | The package |
 | `nix/module.nix` | The NixOS module |
 | `nix/module-check.nix` | The check that evaluates the module |
-| `nix/shared-records-check.nix` | The NixOS VM test of the shared build records: users of the group, a user outside it, root |
-| `nix/task-socket-check.nix` | The NixOS VM test of the socket: a member of the group and root get the same result, a user outside the group is refused, the group has no sudo |
+| `nix/shared-records-check.nix` | The NixOS VM test of migration, protected build records and source roots |
+| `nix/task-socket-check.nix` | The NixOS VM test of socket access, per-user summaries, automatic updates and permission checks |
 | `nix/init-module.nix` | The generator of `nix/nxf.nix` from the options of the module |
 | `nix/nxf.nix` | The module file `nxf init` writes; generated, renew it with `just generate` |
 

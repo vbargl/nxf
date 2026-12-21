@@ -23,15 +23,16 @@ terminal of its own, with the size of the client's, so it looks and behaves as
 at a keyboard; without one the standard output and the standard error stay
 apart, so `--json` is unchanged.
 
-The server runs tasks and nothing else, one at a time on a machine, with the
-automatic update. It takes from the client only the arguments, and `TERM`,
+Tasks and automatic updates share one run lock. Local `status`, `doctor`,
+`version --system`, `hold` and `release` can still run through the socket
+while that lock is held. The server takes from the client only the arguments, and `TERM`,
 `NO_COLOR`, `CLICOLOR` and `CLICOLOR_FORCE`.
 
 Boundaries:
 
-- A command, such as `hold`, `release`, `status`, `install` or `rollout`, is
-  not a task and is not run through the socket. `--dry-run` and the list of
-  tasks are not run through it either.
+- The server parses commands before starting a child. It rejects fleet
+  arguments and all commands outside the list above. The client handles
+  `--config`, plain `version`, help, dry runs and the task list.
 - Only root and the group `nxf` reach the socket. For anyone else the task is
   refused; it is never run under their own account instead. An unreachable
   socket is an error, not a reason to run the task here.
@@ -40,8 +41,8 @@ Boundaries:
   after a switch.
 - `NXF_SOCKET` names another socket; empty, it runs tasks where they are
   typed. A machine without the module has no socket and runs them there.
-- The group still writes the flake checkout and shared state. Its changes
-  to the checkout can affect the next switch. See [issue #16](https://github.com/vbargl/nxf/issues/16).
+- The service owns the private checkout and state. It records unread
+  summaries by the UID reported by the kernel for the connection.
 - Socket permissions control who can connect. The server logs the client's
   kernel user ID and escaped arguments on one line of at most about
   2 KiB, so that journald never splits it into records; a longer request
@@ -70,7 +71,7 @@ Boundaries:
 | S4: JSON | Any | `nxf --json build` runs | The results are the one JSON document on standard output |
 | S5: Dry run | A socket nobody listens on | `nxf --dry-run build` runs | The tasks are printed, and the exit status is 0 |
 | S6: No server | A socket nobody listens on | `nxf build` runs | The exit status is 1 with `cannot reach <socket>`; nh is not called |
-| S7: Commands are refused | A client that asks for `hold`, `install` or `serve`, or for nothing | It sends its request | It is refused with `<command> is a command, and only tasks run here` or `No task is given`; no hold is written |
+| S7: Command boundary | A request for a fleet operation, an unsupported command or nothing | The server receives it | The server refuses the request before spawning a child |
 | S8: Another protocol | A client of another protocol | It sends its request | It is refused with `talks protocol` |
 | S9: A terminal | A client with a terminal | `nxf build` runs | The exit status is 0 and the task has run as at a keyboard |
 | S10: One at a time | A task that runs | A second task starts | It is refused with `Another run is going on`; the automatic update saves `update` `skipped` with `another run is going on`; when the first ended, a task runs |
@@ -84,6 +85,11 @@ Boundaries:
 | S18: Blocked input | A task that leaves stdin unread | The client floods stdin | Output and exit reach the client |
 | S19: Stalled output | A task printing more than the relay can buffer | The client stops reading | The task pauses and loses the lock after 60 seconds without progress |
 | S20: FIFO in place of the lock | A FIFO at the run lock path | The client requests a task | The server promptly refuses the request |
+| S21: Local management | A member without direct checkout access | The member requests status during a build | The service returns status without waiting for the task lock |
+| S22: Unread summaries | Two UIDs and a saved update | Each reads status twice | Each sees the summary once. JSON leaves it unread |
+| S23: Hold | A member sets a hold via the socket | The automatic service starts | Status reports a skipped update with the hold reason |
+| S24: Release | The member releases the hold and a local input has changed | The automatic service starts | It commits the new input revision and calls the mock switch |
+| S25: Permissions changed | The managed checkout becomes group-readable after boot | A service starts | Both socket and timer services refuse work until permissions are repaired |
 
 ## Existing verification
 
@@ -97,8 +103,8 @@ Rust tests in this table live in `tests/socket.rs`.
 | S4 | `json` | |
 | S5 | `dry_run_is_local` | |
 | S6 | `no_server`, `other_group`, and the flake check `task-socket` | |
-| S7 | `only_tasks` | |
-| S8 | `request_protocol`, `only_tasks` | |
+| S7 | `command_boundary` | |
+| S8 | `request_protocol`, `command_boundary` | |
 | S9 | `terminal`, `keys_and_size_follow_the_client`, `failure_in_a_terminal` | |
 | S10 | `one_run_at_a_time` | |
 | S11 | `client_leaves`, `stubborn_descendant_is_killed` | |
@@ -111,6 +117,11 @@ Rust tests in this table live in `tests/socket.rs`.
 | S18 | `input_flood_keeps_output_flowing`, `oversized_input_keeps_output_flowing` | |
 | S19 | `stalled_output_releases_the_lock` | |
 | S20 | `fifo_lock_is_refused` | |
+| S21 | `managed_commands`, `one_run_at_a_time`, `nix/task-socket-check.nix` | Concurrent access and filesystem permissions are tested separately |
+| S22 | `peer_marker`, `nix/task-socket-check.nix` | |
+| S23 | `nix/task-socket-check.nix` | |
+| S24 | `nix/task-socket-check.nix` | Real system activation |
+| S25 | `nix/task-socket-check.nix` | |
 
 `frames` checks the wire format. `takes_only_the_look` checks the environment
 allowlist. `audit_escapes_arguments` and `audit_is_one_short_line` check the journal entry.
