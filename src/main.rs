@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    nxf::cli::main()
+    nxf::client::cli::main()
 }
