@@ -33,7 +33,10 @@ this, in this order:
 5. It makes the ed25519 SSH host key, unless the target has one, and writes
    `/mnt/var/lib/nxf/installed.json` with the time, the tree and the
    configuration.
-6. It prints the outcome `NixOS installed` with the host key. With `--reboot`
+6. With `--unmount` or `--reboot`, it discovers ZFS pools mounted under
+   the target, unmounts the tree and exports each pool once without force.
+   A failure stops the command before success or reboot.
+7. It prints the outcome `NixOS installed` with the host key. With `--reboot`
    it then runs `systemctl reboot`.
 
 With `--json` it prints its phases and the lines of the tools on standard
@@ -90,6 +93,7 @@ Boundaries:
 | N14: A directory with nothing mounted | `/mnt` is a directory and nothing is mounted on it | `nxf install <dir> --mounted` runs | Nothing refuses: `/mnt/etc/nixos` holds the flake, `nixos-install` runs with `--root /mnt`, and the outcome is `NixOS installed` |
 | N15: JSON | The conditions of N1 | `nxf install <dir> --json` runs | Standard output is one JSON object with `hostKey`, which is the key of `/mnt/etc/ssh/ssh_host_ed25519_key.pub`, `system`, which is the store path of the installed system, and `revision`, which is the commit of `<dir>`; standard error holds the phases, `NixOS installed` and the host key; the exit status is 0 |
 | N16: A refusal under JSON | The conditions of N3 or N7 | `nxf install <dir> --json` runs | Standard output is one JSON object: `error` is the outcome and `details` the lines beneath it, with the exit line of `nixos-install` last for N7; standard error has the text of the failure; the exit status is 1 |
+| N17 | Several target datasets in two pools | Run `install --reboot` | Unmount precedes export. Each pool is exported once. A failed export prevents reboot and returns a failure. |
 
 ## Existing verification
 
@@ -117,6 +121,7 @@ real `nixos-install` or reads the `/proc/mounts` of the machine.
 | N13 | `tests/provision/install.rs::refuses_a_managed_system` | Which exit status: the test asserts that it is not 0. The line beneath the outcome. The same with `--mounted` |
 | N14 | `tests/provision/install.rs::mounted`: its stand-in for `/mnt` is a directory with nothing mounted on it | What `/mnt/etc/nixos` holds, the arguments of `nixos-install` and the outcome: the test asserts the exit status 0, one call of `nixos-install` and the `Host key` line. That the system lands in memory |
 | N15 | `tests/provision/install.rs::json`; `tests/provision/install.rs::json_is_live` holds `nixos-install` back and asserts its line on standard error before it is released | The `system` of an installation whose profile is not found, which is null |
+| N17 | `tests/provision/install.rs::export_before_reboot` | Real ZFS in CI |
 | N16 | `tests/provision/install.rs::json_refusal`, for N3 and N7 | The other refusals |
 
 `tests/provision/install.rs::root_is_the_last_mount` covers which line of

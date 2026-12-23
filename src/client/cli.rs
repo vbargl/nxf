@@ -133,6 +133,9 @@ enum Cmd {
         /// Do not partition: the target is already mounted at /mnt.
         #[arg(long)]
         mounted: bool,
+        /// Unmount the target and export its ZFS pools. Implied by --reboot.
+        #[arg(long)]
+        unmount: bool,
         /// Restart into the new system when it is installed.
         #[arg(long)]
         reboot: bool,
@@ -148,6 +151,9 @@ enum Cmd {
         /// The template of the machine flake, as `<flake>#<name>`.
         #[arg(long, required_unless_present = "upgrade")]
         template: Option<String>,
+        /// Erase and reinstall only this managed host, selected by inventory name.
+        #[arg(long, value_name = "NAME", conflicts_with = "upgrade")]
+        reinstall: Option<String>,
         /// Run `nxf upgrade` on the machines instead: the first alone, then in waves.
         #[arg(long, conflicts_with_all = ["template", "files", "yes", "kexec_url", "known_hosts"])]
         upgrade: bool,
@@ -391,11 +397,13 @@ fn run_command(command: Cmd) -> Result<bool, String> {
         Cmd::Install {
             dir,
             mounted,
+            unmount,
             reboot,
             json,
         } => install::run(&install::Options {
             dir,
             mounted,
+            unmount,
             reboot,
             json,
         })
@@ -403,6 +411,7 @@ fn run_command(command: Cmd) -> Result<bool, String> {
         Cmd::Rollout {
             config,
             template,
+            reinstall,
             upgrade,
             batch,
             inputs,
@@ -426,6 +435,7 @@ fn run_command(command: Cmd) -> Result<bool, String> {
                 &rollout::Options {
                     file: config,
                     template: template.unwrap_or_default(),
+                    reinstall,
                     files,
                     yes,
                     kexec_url,

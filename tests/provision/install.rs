@@ -34,6 +34,11 @@ ln -sfn '{root}/nix/store/abc-nixos-system' '{root}/nix/var/nix/profiles/system'
             root = root.display()
         ),
     );
+    write_script(
+        &fx.dir.join("bin/findmnt"),
+        "#!/bin/sh\necho ext4 /dev/vda\n",
+    );
+    write_script(&fx.dir.join("bin/umount"), "#!/bin/sh\nexit 0\n");
     fx.set("NXF_INSTALL_ROOT", &root);
     fx.set("NXF_DISKO", &disko);
     fx.set("NXF_INSTALLER", "yes");
@@ -441,4 +446,52 @@ fn root_is_the_last_mount() {
     assert!(root_in_memory(&format!("{DISK}{ELSEWHERE}{MEMORY}")));
     assert!(root_in_memory("tmpfs / tmpfs rw 0 0\n"));
     assert!(!root_in_memory(ELSEWHERE));
+}
+
+/// Mixed filesystems release each target pool once, after unmounting and before reboot.
+#[test]
+fn export_before_reboot() {
+    for fail in [false, true] {
+        let (fx, root) = installer();
+        write_script(
+            &fx.dir.join("bin/findmnt"),
+            "#!/bin/sh\nprintf 'zfs rpool/root\nvfat /dev/sda1\nzfs rpool/nix\nzfs fast/host\n'\n",
+        );
+        for tool in ["umount", "zpool", "systemctl"] {
+            let path = if tool == "systemctl" {
+                fx.systemctl.clone()
+            } else {
+                fx.dir.join("bin").join(tool)
+            };
+            let code = if fail && tool == "zpool" { 1 } else { 0 };
+            write_script(
+                &path,
+                &format!(
+                    "#!/bin/sh\necho {tool} \"$@\" >> '{}/steps'\nexit {code}\n",
+                    fx.dir.display()
+                ),
+            );
+        }
+        let result = fx.run(&[
+            "install",
+            fx.checkout.to_str().unwrap(),
+            "--reboot",
+            "--json",
+        ]);
+        let mut expected = vec![
+            format!("umount -R {}", root.display()),
+            "zpool export fast".to_string(),
+        ];
+        if fail {
+            assert_ne!(result.code, 0);
+            assert_contains(&result.stdout, "could not release");
+        } else {
+            result.ok();
+            expected.extend([
+                "zpool export rpool".to_string(),
+                "systemctl reboot".to_string(),
+            ]);
+        }
+        assert_eq!(&steps(&fx)[2..], expected);
+    }
 }

@@ -544,7 +544,7 @@ fn reads_the_installation() {
     result.ok();
     assert_contains(
         &ssh_log(&fx),
-        "node-1 /nix/store/nxf-package/bin/nxf install /tmp/nxf-machine --json\n",
+        "node-1 /nix/store/nxf-package/bin/nxf install /tmp/nxf-machine --json --unmount\n",
     );
     assert_eq!(
         std::fs::read_to_string(&known).unwrap(),
@@ -1282,30 +1282,12 @@ fn scratch_names_run_out() {
 fn names_reach_the_machine_whole() {
     let (mut fx, hosts) = installers(&["node-1"]);
     let dir = fx.dir.join("machines");
-    std::fs::write(dir.join("installer.probe"), ROOT_INSTALLER).unwrap();
     std::fs::write(
         dir.join("node-1.probe"),
         "nxf-probe managed=no installer=no uid=0 arch=x86_64\nnxf-os Ubuntu 24.04.5 LTS\n",
     )
     .unwrap();
-    // An ssh whose machine keeps the script that starts the installer, and is one from then on.
-    let ssh = dir.join("ssh-starting");
-    write_script(
-        &ssh,
-        &format!(
-            r#"#!/usr/bin/env bash
-if [[ ${{*: -1}} == sh ]]; then
-    script=$(cat)
-    [[ $script == *kexec* ]] || exec '{dir}/ssh' "$@" <<< "$script"
-    echo "$script" > '{dir}/kexec.sh'
-    exec cp '{dir}/installer.probe' '{dir}/node-1.probe'
-fi
-exec '{dir}/ssh' "$@"
-"#,
-            dir = dir.display()
-        ),
-    );
-    fx.set("NXF_SSH", &ssh);
+    mock_kexec(&mut fx);
     let result = fx.run(&[
         "rollout",
         "--config",
@@ -1325,5 +1307,98 @@ exec '{dir}/ssh' "$@"
     assert_contains(
         &script,
         "curl -fsSL \"http://mirror/it's/x86_64.tar.gz\"; else",
+    );
+}
+
+fn mock_kexec(fx: &mut Fixture) {
+    let dir = fx.dir.join("machines");
+    std::fs::write(dir.join("installer.probe"), ROOT_INSTALLER).unwrap();
+    // An ssh whose machine keeps the script that starts the installer, and is one from then on.
+    let ssh = dir.join("ssh-starting");
+    write_script(
+        &ssh,
+        &format!(
+            r#"#!/usr/bin/env bash
+if [[ ${{*: -1}} == sh ]]; then
+    script=$(cat)
+    [[ $script == *kexec* ]] || exec '{dir}/ssh' "$@" <<< "$script"
+    echo "$script" > '{dir}/kexec.sh'
+    exec cp '{dir}/installer.probe' '{dir}/node-1.probe'
+fi
+exec '{dir}/ssh' "$@"
+"#,
+            dir = dir.display()
+        ),
+    );
+    fx.set("NXF_SSH", &ssh);
+}
+
+/// Only the explicitly selected host may enter the installer, even with --yes.
+#[test]
+fn reinstall_one() {
+    let (mut fx, hosts) = installers(&["node-1", "other"]);
+    mock_kexec(&mut fx);
+    let dir = fx.dir.join("machines");
+    std::fs::write(
+        dir.join("node-1.probe"),
+        MANAGED.replace("arch=", "uid=0 arch="),
+    )
+    .unwrap();
+    let mut args = vec![
+        "rollout",
+        "--config",
+        &hosts,
+        "--template",
+        "x#y",
+        "--reinstall",
+        "node-1",
+        "--json",
+    ];
+    let plan = fx.run(&args);
+    assert_eq!(plan.code, 1);
+    assert_contains(&plan.stdout, "managed by nxf; its disks will be erased");
+    assert!(!dir.join("kexec.sh").exists());
+    args.push("--yes");
+    fx.run(&args).ok();
+    assert!(dir.join("kexec.sh").exists());
+    let log = ssh_log(&fx);
+    assert_lacks(&log, "other");
+    assert_contains(&log, "install /tmp/nxf-machine --json --unmount");
+    assert_contains(&log, "systemctl reboot");
+}
+
+/// Invalid selectors, unrecognised machines and unprivileged users never start kexec.
+#[test]
+fn reinstall_refusals() {
+    let (fx, hosts) = machines(&[
+        ("node-1", ROOT_INSTALLER),
+        ("node-2", MANAGED),
+        ("node-3", &MANAGED.replace("arch=", "uid=1000 arch=")),
+    ]);
+    for host in ["missing", "node-1", "node-2", "node-3"] {
+        let result = fx.run(&[
+            "rollout",
+            "--config",
+            &hosts,
+            "--template",
+            "x#y",
+            "--reinstall",
+            host,
+            "--yes",
+        ]);
+        assert_ne!(result.code, 0);
+    }
+    assert_eq!(ssh_log(&fx).lines().count(), 3);
+    assert_eq!(
+        fx.run(&[
+            "rollout",
+            "--config",
+            &hosts,
+            "--upgrade",
+            "--reinstall",
+            "node-1"
+        ])
+        .code,
+        2
     );
 }

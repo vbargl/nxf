@@ -16,6 +16,7 @@ pub struct Options {
     /// Skip partitioning: the target is already mounted.
     pub mounted: bool,
     pub reboot: bool,
+    pub unmount: bool,
     /// Print the result as JSON on standard output and the text on standard error.
     pub json: bool,
 }
@@ -146,6 +147,11 @@ pub fn run(options: &Options) -> Result<(), String> {
         output::divert();
     }
     let installed = install(options)?;
+    if options.unmount || options.reboot {
+        unmount(&target()).map_err(|err| {
+            format!("Installed but could not release the target before restart\n{err}")
+        })?;
+    }
     output::success("NixOS installed");
     output::fact("Host key", &installed.host_key);
     if options.json {
@@ -159,6 +165,34 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
     } else {
         output::effect("Restart the machine to start it.");
+    }
+    Ok(())
+}
+
+/// The installer and the new host can have different ZFS host IDs. Discover
+/// the target pools before unmounting and never force an export of a busy pool.
+fn unmount(root: &Path) -> Result<(), String> {
+    let mounts = process::run(
+        Command::new("findmnt")
+            .args(["-rn", "-o", "FSTYPE,SOURCE", "--submounts", "--mountpoint"])
+            .arg(root),
+    )?;
+    let mounts = String::from_utf8(mounts.stdout).map_err(|err| err.to_string())?;
+    let mut pools = Vec::new();
+    for line in mounts.lines() {
+        if let Some(dataset) = line.strip_prefix("zfs ") {
+            let pool = dataset.split(['/', '[']).next().unwrap_or_default();
+            if pool.is_empty() || pool.starts_with('-') {
+                return Err(format!("Invalid ZFS source {dataset}"));
+            }
+            if !pools.contains(&pool) {
+                pools.push(pool);
+            }
+        }
+    }
+    process::run(Command::new("umount").arg("-R").arg(root))?;
+    for pool in pools.into_iter().rev() {
+        process::run(Command::new("zpool").arg("export").arg(pool))?;
     }
     Ok(())
 }

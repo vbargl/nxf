@@ -310,7 +310,10 @@ nxf install /tmp/machine
 
 Provision [server credentials](docs/features/machine-management.md#set-up-mutual-tls) before the first boot. Omit `--reboot` if you need to do that by hand.
 
-`--reboot` restarts into the new system. `--json` prints the host key, the
+`--unmount` unmounts the target recursively and exports its ZFS pools once
+each. This releases the installer’s ownership before the new host imports
+them with its own host ID. A failed unmount or export stops the restart.
+`--reboot` implies `--unmount` and restarts into the new system. `--json` prints the host key, the
 system and the revision as JSON on standard output, and the text of the steps
 on standard error, for scripts; see [Scripts](#scripts). Install needs root:
 another user gets `Installing needs root`. It refuses outside an installer (a system that
@@ -343,7 +346,7 @@ same state: managed by nxf. It asks each machine what it is, and then:
 A machine with nxf only on its `PATH` is left alone too, unless it is a NixOS
 installer.
 
-The command can be repeated: machines that are managed are not touched, so
+By default, rerunning rollout skips managed machines, so
 a second run only installs what the first one could not. Installing erases
 disks, so rollout shows the plan and asks before it erases anything; `--yes`
 confirms without a question, and without a terminal nothing is erased unless
@@ -367,7 +370,7 @@ directory is refused before any machine is asked. A machine without
 
 `--json` prints the machines and the outcome as JSON instead of the text, and
 never asks: without `--yes` the machines to erase are not started. See
-[Scripts](#scripts). The remote `nxf install` is run with `--json`, and
+[Scripts](#scripts). The remote `nxf install` is run with `--json --unmount`, and
 rollout reads its host key from that.
 
 The outcome lists the host key of every installed machine as a `known_hosts`
@@ -398,6 +401,29 @@ never used and never changed. When the directory cannot be made, or every
 name is taken, rollout fails before any machine is asked; `TMPDIR` names the
 directory it is made in. The files in it are named by the place of a machine
 in the list, not by its name.
+
+### Reinstall one managed machine
+
+```sh
+nxf rollout --config hosts.toml --template ./templates#server --reinstall node-1
+```
+
+This **erases the disks selected by the template**. Only the exact inventory
+name is probed, even when other machines need installation. The existing
+system must be managed by nxf and reachable as root over SSH. Check its
+host key, back up data and credentials, and use an address reachable from
+the RAM installer without services on the old system.
+
+After confirmation, nxf starts the installer with kexec and waits for it
+to answer before running disko. Rollout unmounts the target and exports
+its ZFS pools before reboot. If cleanup fails, inspect the installer over
+SSH and finish cleanup before restarting. A failed rollout may already
+have written the new system.
+
+Use `--json` without `--yes` to see the plan without changing the machine.
+Repeating a confirmed `--reinstall` erases the selected machine again.
+Omit the flag for normal repeatable installation. If the machine is
+already in the installer, use ordinary rollout with a single-host file.
 
 ### Upgrading machines
 

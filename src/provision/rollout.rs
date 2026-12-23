@@ -28,6 +28,7 @@ const KEXEC_URL: &str = "https://github.com/nix-community/nixos-images/releases/
 pub struct Options {
     pub file: PathBuf,
     pub template: String,
+    pub reinstall: Option<String>,
     /// A directory with one directory of files for each machine, by name.
     pub files: Option<PathBuf>,
     pub yes: bool,
@@ -393,7 +394,7 @@ fn install(
     output::start("Installing");
     let key = installation(
         &link,
-        &format!("{nxf} install {MACHINE_DIR} --json"),
+        &format!("{nxf} install {MACHINE_DIR} --json --unmount"),
         options.json,
     )?
     .host_key;
@@ -501,6 +502,16 @@ fn make_scratch(temp: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn run(options: &Options, hosts: &[Host]) -> Result<bool, String> {
+    // Select before probing. A reinstall must never also install other hosts.
+    let hosts = if let Some(name) = &options.reinstall {
+        let host = hosts
+            .iter()
+            .find(|host| &host.name == name)
+            .ok_or_else(|| format!("No host named {name} in {}", options.file.display()))?;
+        std::slice::from_ref(host)
+    } else {
+        hosts
+    };
     // Before any machine is asked: without its files a machine would be
     // erased and installed from the template alone.
     if let Some(files) = options.files.as_ref().filter(|files| !files.is_dir()) {
@@ -590,6 +601,9 @@ fn rollout(
     for (index, (host, probe)) in hosts.iter().zip(&probes).enumerate() {
         let name = &host.name;
         let (what, erased) = match &probe.found {
+            Found::Managed if options.reinstall.is_some() => {
+                ("managed by nxf", "its disks will be erased")
+            }
             Found::Managed => {
                 output::row(Mark::Done, &format!("{name:<width$}installed by nxf"));
                 machines.push(Machine::new(name, State::Managed));
@@ -605,11 +619,22 @@ fn rollout(
                 ));
                 continue;
             }
+            _ if options.reinstall.is_some() => {
+                let reason = "not installed: --reinstall requires a managed machine";
+                output::row(Mark::Failed, &format!("{name:<width$}{reason}"));
+                machines.push(Machine::went_wrong(name, State::Failed, reason));
+                failed.push(host.name.as_str());
+                continue;
+            }
             Found::Installer => ("NixOS installer", "its disks will be erased"),
             Found::Other(os) => (os.as_str(), "it will be erased"),
         };
         // Refused here, before anything is erased: only root can install.
-        if let Some(user) = probe.user.as_deref().filter(|user| *user != "0") {
+        let user = probe
+            .user
+            .as_deref()
+            .or(options.reinstall.as_ref().map(|_| "unknown"));
+        if let Some(user) = user.filter(|user| *user != "0") {
             failed.push(host.name.as_str());
             let refused = format!(
                 "{what}; not installed: the SSH user must be root, and its user id is {user}"

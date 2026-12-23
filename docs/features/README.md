@@ -9,7 +9,7 @@ For command examples, see the [operator guide](../../README.md).
 Run `nxf install` from a NixOS installer to install one machine from its flake.
 
 **[Fleet installation over SSH](rollout-install.md)**<br>
-Use `nxf rollout` to install unmanaged machines from a shared template.
+Use `nxf rollout` to install unmanaged machines or reinstall one named managed host.
 
 ## Manage changes
 
