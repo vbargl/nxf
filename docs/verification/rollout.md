@@ -9,6 +9,28 @@ These historical runs used SSH. Current fleet upgrades use mTLS. The SSH upgrade
 What a machine holds after an installation needs real machines with kexec,
 disko, `nixos-install` and a restart.
 
+### 0.23.0 · Managed NixOS to ZFS
+
+The x86_64 package built from the sources in 6ed08f2 ran against an Incus
+UEFI VM through a separate SSH jump host. The starting system was NixOS
+on Btrfs, installed with nxf 0.22.0. Its installation record identified it
+as managed. The fixture did not enable the management service.
+
+- I31. With `--reinstall fxlab --json` the plan warned about disk erasure
+  and stopped. Adding `--yes` started the nixos-images 25.11 kexec archive
+  from a local file on the target. Rollout reconnected to the RAM installer,
+  applied the template, restarted and verified the new SSH host key.
+- N17. After reboot, rpool/root mounted at / and swift-current/host mounted
+  at /mnt/fast/swift-current. Both pools were online and systemd reported
+  running. The installed host used a different ZFS host ID from the installer.
+  A separate 10 GiB read-only ext4 disk and its test file retained their
+  original SHA-256 digests.
+- I1. A second rollout without `--reinstall` reported one managed machine
+  and zero installations.
+
+This run covered the successful export path. The failed-export test uses
+stand-ins. The live test did not cover SSH as a non-root user or ARM64.
+
 ### 0.13.0 · Three machines
 
 I1 and I4 to I8 were run by hand against three Incus Ubuntu 24.04 VMs with

@@ -150,6 +150,8 @@ Boundaries:
 
 ## Existing verification
 
+See the [Incus reinstall run](../verification/rollout.md#0230--managed-nixos-to-zfs) for the boot and import checks.
+
 - I31 is covered by `tests/provision/rollout.rs::reinstall_one`.
 - I32 is covered by `tests/provision/rollout.rs::reinstall_refusals`.
 

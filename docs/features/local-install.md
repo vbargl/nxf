@@ -97,6 +97,8 @@ Boundaries:
 
 ## Existing verification
 
+See the [Incus reinstall run](../verification/rollout.md#0230--managed-nixos-to-zfs) for the boot and import checks.
+
 [Install fixtures](../../tests/provision/install.rs) run with stand-ins: a directory
 for `/mnt` (`NXF_INSTALL_ROOT`), a script for the disk layout (`NXF_DISKO`),
 a mock `nixos-install`, and `NXF_INSTALLER` for the answer whether the system
