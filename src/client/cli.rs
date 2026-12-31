@@ -39,6 +39,22 @@ enum Cmd {
         target: Target,
         #[arg(long = "secret")]
         secrets: Vec<String>,
+        /// Write an editable TXTAR archive to stdout.
+        #[arg(long)]
+        txtar: bool,
+    },
+    /// Build and activate changes from a TXTAR archive.
+    Apply {
+        #[command(flatten)]
+        target: Target,
+        /// Read this archive (use - for stdin).
+        #[arg(short, long, value_name = "FILE")]
+        file: PathBuf,
+        /// Allow replacing an existing secret without its original SHA.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Edit machine files together and deploy the result.
     Edit {
@@ -325,9 +341,36 @@ fn run_command(command: Cmd) -> Result<bool, String> {
         Cmd::Recover => {
             crate::machine::transaction::execute(&json!({"op":"recover"})).map(|_| true)
         }
-        Cmd::Read { target, secrets } => target
-            .resolve()?
-            .run(json!({"op":"read","secrets":secrets}), true),
+        Cmd::Read {
+            target,
+            secrets,
+            txtar,
+        } => {
+            let machine = target.resolve()?;
+            let request = json!({"op":"read","secrets":secrets});
+            if !txtar {
+                return machine.run(request, true);
+            }
+            let archive = crate::machine::edit::archive(&machine.call(&request)?)?;
+            std::io::Write::write_all(&mut std::io::stdout().lock(), archive.as_bytes())
+                .map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        Cmd::Apply {
+            target,
+            file,
+            force,
+            json,
+        } => {
+            let text = if file == std::path::Path::new("-") {
+                std::io::read_to_string(std::io::stdin().lock())
+            } else {
+                std::fs::read_to_string(&file)
+            }
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+            let request = crate::machine::edit::submission(None, &text, force)?;
+            target.resolve()?.run(request, json)
+        }
         Cmd::Edit {
             target,
             secrets,
@@ -474,6 +517,7 @@ impl Cmd {
         match self {
             Cmd::Upgrade(args) => args.json,
             Cmd::Edit { json, .. }
+            | Cmd::Apply { json, .. }
             | Cmd::Rollback { json, .. }
             | Cmd::Status { json, .. }
             | Cmd::Install { json, .. }

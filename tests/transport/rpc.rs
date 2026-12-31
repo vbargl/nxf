@@ -1,15 +1,10 @@
 use crate::common;
-use crate::common::fixture;
 use serde_json::{json, Value};
 
 use crate::common::api::{issue, listen};
 #[test]
 fn roles() {
-    let system = &common::fake_systems().one;
-    let fx = fixture()
-        .with("NXF_SYSTEM", system)
-        .with("XDG_CONFIG_HOME", "/nonexistent");
-    fx.record_build(system);
+    let fx = common::machine().with("XDG_CONFIG_HOME", "/nonexistent");
     let dir = &fx.dir;
     issue(dir, "ca", "/CN=trusted", None);
     issue(dir, "other", "/CN=untrusted", None);
@@ -72,6 +67,22 @@ key = "../{role}.key"
     assert!(selected.status.success(), "{selected:?}");
     assert!(String::from_utf8_lossy(&selected.stdout).contains("reader"));
     assert!(query(&["read", "--context", "admin"]).status.success());
+    let archive = query(&["read", "--txtar", "--context", "admin"]);
+    assert!(archive.status.success(), "{archive:?}");
+    assert!(String::from_utf8_lossy(&archive.stdout).contains("-- flake.nix#"));
+    let archive_path = dir.join("flake.txtar");
+    std::fs::write(&archive_path, archive.stdout).unwrap();
+    let args = ["apply", "-f", archive_path.to_str().unwrap(), "--json"];
+    let denied = query(&args);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("Certificate role"));
+    let applied = query(&[&args[..], &["--context", "admin"]].concat());
+    assert!(applied.status.success(), "{applied:?}");
+    let result: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert!(
+        result["unchanged"] == true || result["changed"] == false,
+        "{result}"
+    );
     assert!(!query(&["config", "use", "--local"]).status.success());
     let nodes = query(&["status", "--all"]);
     assert!(nodes.status.success(), "{:?}", nodes);
@@ -181,4 +192,12 @@ key = "../{role}.key"
         .any(|f| f["path"] == "flake.nix"));
     assert!(call("admin", json!({"op":"serve"})).is_err());
     assert!(fx.nh_calls().is_empty());
+    std::fs::write(&archive_path, "-- notes.txt --\nManaged through apply\n").unwrap();
+    let applied = query(&[&args[..], &["--context", "admin"]].concat());
+    assert!(applied.status.success(), "{applied:?}");
+    assert_eq!(
+        std::fs::read_to_string(fx.checkout.join("notes.txt")).unwrap(),
+        "Managed through apply\n"
+    );
+    assert!(!fx.nh_calls().is_empty());
 }

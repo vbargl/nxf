@@ -100,6 +100,11 @@ upgrade while a trial is pending confirms it.
 
 - `nxf edit` uses `EDITOR` locally. Keep the `-- path#sha --` headers.
   Add a file with `-- path --`. Remove its whole section to delete it.
+- Use `nxf read --txtar > flake.txtar` to download editable files and
+  `nxf apply -f flake.txtar` to build and activate the edited configuration.
+  Use `-f -` to read from stdin. Keep the original SHA headers. Applying an
+  archive leaves omitted files in place. Store archives containing secrets
+  with private permissions.
 - Include a secret with `--secret secrets/key`. Without a SHA an existing
   secret conflicts unless `--force` explicitly allows blind replacement.
   The editor keeps a private copy on failure. Remove it after resolving
@@ -171,12 +176,15 @@ Boundaries:
 | M9 | An upgrade in progress | Rotate the CA with overlap | The upgrade completes, both issuers work during migration and only the new one works afterward |
 | M10 | A retained revision without a build record | Roll back to a mismatched system | No activation occurs |
 | M11 | A new name and server directory | Run `nxf provision` | Server files validate for localhost, config add finds the admin credentials and a repeat leaves both directories unchanged |
+| M12 | An exported, unchanged TXTAR | Apply the archive | The server reports no change and runs no build |
+| M13 | A TXTAR with a new source file | Apply the archive | The file is published and the resulting system is activated |
 
 ## Existing verification
 
 | IDs | Tests |
 | --- | --- |
 | M1 | `tests/transport/rpc.rs::roles` |
+| M12, M13 | `tests/transport/rpc.rs::roles` |
 | M2, M3, M6, M9 | `nix/checks/management.nix` with real TLS, Git, Nix and systemd and mock nh |
 | M10 | `tests/machine/transaction.rs::rollback_requires_matching_build` |
 | M4 | `tests/machine/edit.rs::conflicts`, `tests/machine/transaction.rs::queued_conflict` and `edit_conflict_and_secret_rollback` |

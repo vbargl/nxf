@@ -34,6 +34,8 @@ unreachable endpoint or invalid credential stops the request.
 | Action | Command |
 | --- | --- |
 | Inspect editable sources | `nxf read` |
+| Download editable sources | `nxf read --txtar > flake.txtar` |
+| Build and activate an edited archive | `nxf apply -f flake.txtar` |
 | Edit and deploy | `EDITOR=vim nxf edit` |
 | Try an upgrade for one minute | `nxf upgrade --try` |
 | See the deadline | `nxf status` |
