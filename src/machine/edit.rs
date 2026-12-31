@@ -264,7 +264,7 @@ fn header(line: &str) -> Option<&str> {
     line.strip_prefix("-- ")?.strip_suffix(" --")
 }
 
-fn archive(response: &Value) -> Result<String, String> {
+pub(crate) fn archive(response: &Value) -> Result<String, String> {
     let mut text = String::new();
     for file in files(response)? {
         let name = file["path"].as_str().ok_or("Missing path")?;
@@ -282,10 +282,16 @@ fn archive(response: &Value) -> Result<String, String> {
     Ok(text)
 }
 
-fn submission(response: &Value, text: &str, force: bool) -> Result<Value, String> {
+pub(crate) fn submission(
+    response: Option<&Value>,
+    text: &str,
+    force: bool,
+) -> Result<Value, String> {
     let mut original = BTreeMap::new();
-    for file in files(response)? {
-        original.insert(file["path"].as_str().ok_or("Missing path")?, file);
+    if let Some(response) = response {
+        for file in files(response)? {
+            original.insert(file["path"].as_str().ok_or("Missing path")?, file);
+        }
     }
     let mut sections = Vec::new();
     let mut body = String::new();
@@ -305,21 +311,23 @@ fn submission(response: &Value, text: &str, force: bool) -> Result<Value, String
     sections.push((title.ok_or("Empty edit")?, body));
     let mut changes = Vec::new();
     for (title, mut content) in sections {
-        let name = title.split_once('#').map_or(title, |(path, _)| path);
+        let (name, hash) = title
+            .split_once('#')
+            .map_or((title, None), |(path, hash)| (path, Some(hash)));
         validate(name)?;
         let base = original.remove(name);
-        if let Some(file) = base {
-            let old = file["content"].as_str().ok_or("Missing content")?;
-            if title != format!("{name}#{}", sha(old)) {
+        if response.is_some() {
+            let expected = base.and_then(|file| file["sha"].as_str());
+            if hash != expected {
                 return Err(format!("Keep the original SHA for {name}"));
             }
-            if content.strip_suffix('\n') == Some(old) && !old.ends_with('\n') {
+        }
+        if let (Some(hash), Some(unpadded)) = (hash, content.strip_suffix('\n')) {
+            if !unpadded.ends_with('\n') && sha(unpadded) == hash {
                 content.pop();
             }
-        } else if title != name {
-            return Err(format!("Unexpected SHA for {name}"));
         }
-        changes.push(json!({"path":name,"sha":base.map(|f| &f["sha"]),"content":content}));
+        changes.push(json!({"path":name,"sha":hash,"content":content}));
     }
     for (name, file) in original {
         changes.push(json!({"path":name,"sha":file["sha"],"content":null}));
@@ -363,7 +371,7 @@ pub fn interactive(
         if edited == text {
             return Ok(json!({"changed":false}));
         }
-        call(&submission(&response, &edited, force)?)
+        call(&submission(Some(&response), &edited, force)?)
     };
     let result = edit().map_err(|e| format!("{e}\nEdit kept at {}", path.display()))?;
     fs::remove_dir_all(&dir).map_err(|e| format!("Remove {}: {e}", dir.display()))?;
